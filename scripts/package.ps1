@@ -1,4 +1,5 @@
 param([switch]$SkipBuild, [switch]$Overwrite)
+Set-Location "$PSScriptRoot\.."
 $ErrorActionPreference='Stop'
 $root=Split-Path $PSScriptRoot -Parent
 $version = ((Get-Content -Raw (Join-Path $root 'Cargo.toml')) | Select-String '(?m)^version = "([^"]+)"').Matches[0].Groups[1].Value
