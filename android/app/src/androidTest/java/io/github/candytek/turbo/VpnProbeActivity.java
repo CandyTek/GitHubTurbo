@@ -22,6 +22,10 @@ import javax.net.ssl.HttpsURLConnection;
 /** Manual, opt-in cross-UID test. No intent inputs or automatic requests.
  * The API domain is checked using DNS only. No credentials or custom CA. */
 public final class VpnProbeActivity extends Activity {
+    // Same immutable fixture and local reference digest as bench/cases.json.
+    private static final String LARGE = "https://codeload.github.com/curl/curl/zip/1c3149881769e7bd79b072e48374e4c2b3678b2f";
+    private static final String DIGEST = "fc51d6b4ad177c505a51486bcaf074f6cda19ec966df55629acc30eaa178c83d";
+    private static final String SMALL = "https://codeload.github.com/octocat/Hello-World/zip/HEAD";
     private TextView result;
     private boolean busy;
 
@@ -36,26 +40,30 @@ public final class VpnProbeActivity extends Activity {
         root.addView(title);
         Button resolve = new Button(this);
         resolve.setText("DNS only");
-        resolve.setOnClickListener(v -> check(false));
+        resolve.setOnClickListener(v -> check(null));
         root.addView(resolve);
         Button zip = new Button(this);
         zip.setText("GET public ZIP (octocat/Hello-World)");
-        zip.setOnClickListener(v -> check(true));
+        zip.setOnClickListener(v -> check(SMALL));
         root.addView(zip);
+        Button bulk = new Button(this);
+        bulk.setText("GET fixed curl ZIP (6 MiB)");
+        bulk.setOnClickListener(v -> check(LARGE));
+        root.addView(bulk);
         result = new TextView(this);
         result.setTextSize(16);
         root.addView(result);
         setContentView(root);
     }
 
-    private void check(boolean download) {
+    private void check(String url) {
         if (busy) return;
         busy = true;
         result.setText("Checking…");
         new Thread(() -> {
             StringBuilder summary = new StringBuilder();
             try {
-                if (download) download(summary);
+                if (url != null) download(url, summary);
                 else for (String domain : new String[]{"api.github.com", "codeload.github.com", "example.org"}) {
                     summary.append(domain).append(" = ");
                     try {
@@ -72,9 +80,9 @@ public final class VpnProbeActivity extends Activity {
         }, "vpn-probe").start();
     }
 
-    private void download(StringBuilder summary) throws Exception {
+    private void download(String fixture, StringBuilder summary) throws Exception {
         long start = SystemClock.elapsedRealtime();
-        URL url = new URL("https://codeload.github.com/octocat/Hello-World/zip/HEAD");
+        URL url = new URL(fixture);
         HttpsURLConnection conn = (HttpsURLConnection) url.openConnection();
         conn.setRequestProperty("Connection", "close");
         conn.setConnectTimeout(18000);
@@ -90,23 +98,33 @@ public final class VpnProbeActivity extends Activity {
                 byte[] buf = new byte[8192];
                 int n;
                 while ((n = in.read(buf)) != -1) {
-                    if (bytes.size() + n > 1048576) throw new IOException("Unexpected fixture size");
+                    if (bytes.size() + n > 8 * 1024 * 1024) throw new IOException("Unexpected fixture size");
                     bytes.write(buf, 0, n);
                 }
             }
             summary.append(bytes.size()).append(" bytes in ").append(SystemClock.elapsedRealtime()-start).append(" ms\n");
+            byte[] zip = bytes.toByteArray();
+            StringBuilder hash = new StringBuilder();
+            for (byte b : MessageDigest.getInstance("SHA-256").digest(zip)) {
+                hash.append(String.format(Locale.ROOT, "%02x", b));
+            }
+            if (fixture.equals(LARGE) && (zip.length != 6240620 || !DIGEST.contentEquals(hash))) {
+                throw new IOException("Size or SHA-256 mismatch " + hash);
+            }
             int files = 0, total = 0;
-            try (ZipInputStream archive = new ZipInputStream(new ByteArrayInputStream(bytes.toByteArray()))) {
+            try (ZipInputStream archive = new ZipInputStream(new ByteArrayInputStream(zip))) {
+                byte[] block = new byte[16384];
                 while (archive.getNextEntry() != null) {
                     files++;
-                    while (archive.read() >= 0) if (++total > 1048576) throw new IOException("Too large");
+                    int n;
+                    while ((n = archive.read(block)) != -1) {
+                        total += n;
+                        if (total > 128 * 1024 * 1024) throw new IOException("Too large");
+                    }
                 }
             }
             if (files == 0 || total == 0) throw new IOException("Empty ZIP");
-            summary.append("ZIP OK / ").append(files).append(" entries\n");
-            for (byte b : MessageDigest.getInstance("SHA-256").digest(bytes.toByteArray())) {
-                summary.append(String.format(Locale.ROOT, "%02x", b));
-            }
+            summary.append("ZIP OK / ").append(files).append(" entries\n").append(hash);
         } finally {
             conn.disconnect();
         }

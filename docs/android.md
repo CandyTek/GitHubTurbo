@@ -17,7 +17,7 @@ Android 10 及以上可用。通用 APK 包含 `arm64-v8a`、`armeabi-v7a` 和 `
 1. 在「加速」页选 **应用 VPN**。升级会保留以前明确选择的接入方式，旧用户可能需要手动切换一次。
 2. 点「选择应用」，按名称或包名搜索。已安装的 GitHub 官方客户端（`com.github.android`）会排在前面。若链接转交给浏览器或独立下载器，也勾选实际发起访问的应用。点「保存」。
 3. 点上方开关，核对范围后确认 [Android VPN 授权](https://developer.android.com/develop/connectivity/vpn)。同一用户通常只能保留一个 VPN，开启可能断开原 VPN。返回首页先看到「VPN 已连接」。
-4. 重新打开目标 App，刷新仓库，或访问一个公开的源码包。回到 GitHubTurbo，看首页是否显示 **已转发**，查看「设置 → 应用 VPN」里的独立计数。点首页开关可停止，停止后再修改所选应用。
+4. 点「打开应用」切到已选 App，刷新仓库，或访问一个公开的源码包。若一直没有命中，退出并重新打开目标 App。回到 GitHubTurbo，看首页是否显示 **已转发**，查看「设置 → 应用 VPN」里的独立计数。点首页开关可停止，停止后再修改所选应用。
 
 无需设 Wi-Fi 代理、导入 CA 或关闭证书校验。客户端继续与 GitHub 协商 HTTPS。面向 API 24 及以上的 Android 应用默认只信任系统 CA，详见 [Android 网络安全配置](https://developer.android.com/privacy-and-security/security-config)。安装一份用户证书不能保证某个第三方客户端会信任它。
 
@@ -82,7 +82,7 @@ git -c http.https://github.com.proxy=http://127.0.0.1:18080 clone https://github
 
 **应用 VPN 中的两个下载开关**只对下一条加密连接选路。打开「Release 大文件」后观察 `release-assets.githubusercontent.com` 与 `objects.githubusercontent.com`，打开「源码 ZIP 与 tar.gz」后观察 `codeload.github.com`。约 4 秒内连续接收至少 128 KiB 且均速低于 512 KiB/s，就为该域名临时记下一次慢地址。数据间隔超过 1 秒会重新计时，避免把闲置连接当成慢下载。换网、调整设置或结束 VPN 会使记录失效。
 
-3 分钟内的下一条新连接可用这条记录一次。Rust 跳过慢地址，最多用 1.2 秒尝试另外两个候选地址的 TLS 验证和连接，失败则按普通策略连接。观察「慢速记录」与「另选地址」两个数。一次换址不代表一定提速。应用复用旧连接时不会换址。当前传输不会被中断、拆分或重放。
+Rust 发现慢地址后，在后台最多用 4 秒验证另外两个候选地址。额外开销为 DNS 查询和 TLS 握手。同一慢地址的重复记录会合并。3 分钟内新建连接时，可优先尝试已验证的地址一次。没有准备好的候选就立即按正常策略连接。候选本身连接过慢时仍有 160 毫秒的备用启动门槛。观察「慢速记录」与「另选地址」两个数。一次换址不代表一定提速。应用复用旧连接时不会换址。当前传输不会被中断、拆分或重放。
 
 分段、备用和核对都可能增加实际流量及普通 GitHub 请求数。先在 Wi-Fi 上试用，结合总耗时、分段贡献和备用胜出次数判断是否保留。手机端关闭站点预热、远程 hosts 源和通过 GitHub REST API 查附件的回退。不会为了加速自行消耗 REST API 查询额度。客户端自己发起的 API 请求仍会计入额度。
 
@@ -110,6 +110,27 @@ git -c http.https://github.com.proxy=http://127.0.0.1:18080 \
 - 备用选路、预验证与内置下载可使用内置地址和 Cloudflare、Google、阿里、腾讯公共加密 DNS 查询目标域名。切换网络时会清理连接和解析缓存。仅保留最近一个成功下载的本地记录，不保存源链接到下载历史。
 - 内置下载统计中的接收量针对核心交付的数据，不包括所有失败尝试、协议开销和智能 DNS 模式下由其他应用直接传输的正文。分段贡献只计首次补齐的字节，不能当作节省的带宽。
 
+## 0.7.0-beta.3 验证记录
+
+| 环境 | 验证结果 |
+| --- | --- |
+| Android 13 真机 | 从 beta.2 覆盖升级，ARM64 签名版启动成功，设备 APK 与发布包的 SHA-256 一致。使用独立调试包，ARM64 和 ARM32 各通过 11 项设备测试。真机未代为确认系统 VPN 授权。 |
+| Android 10 与 15 模拟器 | x86-64 各通过 11 项设备测试，签名版保留已选应用。通过「打开应用」启动其他 UID 的测试客户端，GitHub 域名命中分流，普通域名经原网络解析。两套系统均无 VPN 默认路由。 |
+| 构建和本地验证 | Rust 常规测试 106 项、慢速对照 2 项、Python 测试 16 项、Windows 本地套接字集成测试通过。调试版和发布版分别通过 4 项 Android JVM 测试及 Lint 检查。签名包的 3 个原生库均核对了 JNI 入口和 16 KiB 对齐。 |
+
+Android 10 的独立客户端用系统默认 HTTPS 校验获取 `octocat/Hello-World` ZIP，解压 2 个条目，SHA-256 与本地参考一致。Android 15 中未勾选的进程仍解析到 codeload 的公网地址。测试未安装 CA，也未向 GitHub REST 或 GraphQL API 发请求。这些结果验证了分流和转发，未在 GitHub 官方客户端中测量速度。
+
+在 Android 15 上用同一个测试客户端下载固定提交的 curl 源码包，成功的各轮均收到 6,240,620 字节，解压 4,072 个条目，SHA-256 与 `bench/cases.json` 一致。首次切回首页看统计时连接中断，未计入用时。复测全程保持客户端在前台。
+
+| 先后顺序 | 连接方式 | 耗时 |
+| --- | --- | ---: |
+| 1 | 应用 VPN，源码选项开启，已换址 | 163.96 秒 |
+| 2 | 关闭 VPN 后直连 | 7.32 秒 |
+| 3 | 应用 VPN，源码选项关闭 | 41.26 秒 |
+| 4 | 关闭 VPN 后直连 | 78.75 秒 |
+
+不同轮次的公网地址和带宽发生变化。第 1 轮的备用地址 TCP 建连仅用 62 毫秒，持续吞吐仍很低。这个例子说明连接建立快不能保证大文件传输快，表中用时不能作为加速倍率。
+
 ## 0.7.0-beta.1 验证记录
 
 | 环境 | 验证结果 |
@@ -130,7 +151,7 @@ ee32df2323c8847f5fac6cb6b4b69ca75828e9329a8f22f677021f7b3306ce63
 
 ## 从源码构建
 
-构建需要 JDK 17 或 21、Android SDK 35、Build Tools 35.0.0、NDK 27.0.12077973、Rust、Python 3 和仓库内的 Gradle 8.13 Wrapper。设置好 `JAVA_HOME`、`ANDROID_HOME`，确保能在命令行使用 `cargo`、`rustup` 和 `python`。在仓库根目录执行。
+构建需要 JDK 17 或 21、Android SDK 35、Build Tools 35.0.0、NDK 27.0.12077973、Rust 1.91 或更高版本、Python 3 和仓库内的 Gradle 8.13 Wrapper。设置好 `JAVA_HOME`、`ANDROID_HOME`，确保能在命令行使用 `cargo`、`rustup` 和 `python`。在仓库根目录执行。
 
 ```powershell
 rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
@@ -161,6 +182,6 @@ adb -s SERIAL shell am instrument -w io.github.candytek.turbo.dev.test/androidx.
 
 将 `SERIAL` 换成要测试的设备。调试包名带 `.dev`，不会覆盖签名版。测试前请停止两版的代理，避免端口竞争。设备测试使用本机套接字、临时证书、模拟 DNS 描述符和应用自己创建的临时下载，不要求授予系统 VPN 权限。实际 VPN 授权、其他应用的 DNS 路径及不同厂商的后台策略需在用户允许的设备环境中另行验证。
 
-独立的 `Turbo VPN Check` 位于设备测试 APK 中，发布版不包含这个入口。在干净的测试模拟器上安装测试 APK 和 GitHubTurbo，在应用 VPN 中只勾选 `Turbo VPN Check`。该入口单独启动时具有独立 UID。手动点 `DNS only` 检查分流，点 `GET public ZIP` 可用默认 HTTPS 校验请求固定的公开示例 ZIP，检查 ZIP 及 SHA-256。无需登录，不向 API 域名发送 HTTP 请求。
+独立的 `Turbo VPN Check` 位于设备测试 APK 中，发布版不包含这个入口。在干净的测试模拟器上安装测试 APK 和 GitHubTurbo，在应用 VPN 中只勾选 `Turbo VPN Check`。该入口单独启动时具有独立 UID。手动点 `DNS only` 检查分流，点 `GET public ZIP` 可用默认 HTTPS 校验请求公开的示例 ZIP，检查 ZIP 及 SHA-256。`GET fixed curl ZIP` 对照基准套件里的固定提交测试约 6 MiB 的源码包，并检查本地参考摘要。无需登录，不向 API 域名发送 HTTP 请求。
 
 Android Studio 可直接打开 `android/`。Gradle 默认构建 ARM64。通过 `-PturboAbis=arm64-v8a,armeabi-v7a,x86_64` 选择多个架构。生产代码没有 Java 网络代理依赖。共享引擎在 `src/lib.rs`，Android 生命周期和文件描述符桥接在 `src/android.rs` 与 `src/android/`，HTTP 下载与 DNS 协议边界在 `src/mobile.rs`，分流和 TCP 转发在 `src/vpn.rs` 与 `src/vpn/`。

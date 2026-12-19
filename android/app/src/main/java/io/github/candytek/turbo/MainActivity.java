@@ -30,6 +30,10 @@ import android.widget.Toast;
 
 import org.json.JSONObject;
 
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Set;
+
 import static io.github.candytek.turbo.Ui.*;
 
 public final class MainActivity extends Activity {
@@ -42,7 +46,7 @@ public final class MainActivity extends Activity {
     private final TextView[] labels = new TextView[3];
     private final TextView[] modes = new TextView[3];
     private LinearLayout address, application;
-    private TextView selectedApps, vpnHelp;
+    private TextView selectedApps, vpnHelp, appAction;
     private int current;
     private long waitUntil;
     private PowerDial dial;
@@ -117,6 +121,8 @@ public final class MainActivity extends Activity {
         TextView title = ui.text("GitHubTurbo", 21, WHITE, true);
         title.setTypeface(Typeface.DEFAULT_BOLD);
         title.setLetterSpacing(-.025f);
+        title.setSingleLine();
+        title.setAutoSizeTextTypeUniformWithConfiguration(15, 21, 1, android.util.TypedValue.COMPLEX_UNIT_SP);
         ui.flex(row, title);
         badge = ui.center("", 12, MUTED, true);
         row.addView(badge, WRAP, WRAP);
@@ -168,7 +174,7 @@ public final class MainActivity extends Activity {
         page.addView(hero, new LinearLayout.LayoutParams(FULL, WRAP, 1));
         dial = new PowerDial(this);
         dial.setOnClickListener(v -> power());
-        int height = getResources().getConfiguration().screenHeightDp < 660 ? 168 : 212;
+        int height = getResources().getConfiguration().screenHeightDp < 735 ? 148 : 212;
         hero.addView(dial, ui.dp(height), ui.dp(height));
         duration = ui.center("00:00:00", 15, MUTED, false);
         duration.setTypeface(Typeface.MONOSPACE);
@@ -215,7 +221,11 @@ public final class MainActivity extends Activity {
         ui.add(info, selectedApps, 4);
         ui.flex(application, info);
         ui.gap(application, 8);
-        application.addView(ui.action("选择应用", false, v -> pickApps(false)), WRAP, WRAP);
+        appAction = ui.action("选择应用", false, v -> {
+            if (TurboService.state.apps()) openSelected();
+            else pickApps(false);
+        });
+        application.addView(appAction, WRAP, WRAP);
         box.addView(application, FULL, WRAP);
         vpnHelp = ui.center("如何确认 VPN 已生效？", 13, BLUE, true);
         vpnHelp.setBackground(ui.tap(0, 10));
@@ -242,6 +252,21 @@ public final class MainActivity extends Activity {
         address.addView(ui.action("用法", false, v -> guide()), WRAP, WRAP);
         box.addView(address, FULL, WRAP);
         ui.add(page, box, 15);
+        // Keep the app picker and help visible with larger fonts and a
+        // three-button system bar. Very small windows can still scroll.
+        View.OnLayoutChangeListener fit = (view, l, t, r, b, oldL, oldT, oldR, oldB) -> {
+            int available = pages[0].getHeight() - page.getPaddingTop() - page.getPaddingBottom()
+                    - meters.getHeight() - duration.getHeight() - box.getHeight() - ui.dp(11 + 15);
+            if (pages[0].getHeight() == 0 || box.getHeight() == 0) return;
+            int size = Math.max(ui.dp(134), Math.min(ui.dp(212), available));
+            if (size != dial.getLayoutParams().height) {
+                LinearLayout.LayoutParams params = (LinearLayout.LayoutParams) dial.getLayoutParams();
+                params.width = params.height = size;
+                dial.setLayoutParams(params);
+            }
+        };
+        pages[0].addOnLayoutChangeListener(fit);
+        box.addOnLayoutChangeListener(fit);
         renderMode();
     }
 
@@ -275,6 +300,33 @@ public final class MainActivity extends Activity {
         prefs.edit().putInt(Access.MODE, choice).apply();
         renderMode();
         refresh();
+    }
+
+    private void openSelected() {
+        List<String> names = new ArrayList<>(Access.selected(this));
+        if (names.size() == 1) {
+            launchSelected(names.get(0));
+            return;
+        }
+        String[] choices = new String[names.size()];
+        for (int i = 0; i < names.size(); i++) {
+            String name = names.get(i);
+            choices[i] = Access.summary(this, java.util.Collections.singleton(name)) + "\n" + name;
+        }
+        new AlertDialog.Builder(this).setTitle("打开已选应用").setItems(choices, (d, which) ->
+                launchSelected(names.get(which))).setNegativeButton("取消", null).show();
+    }
+
+    private void launchSelected(String name) {
+        if (!TurboService.state.apps() || !Access.selected(this).contains(name)) return;
+        try {
+            Intent launch = getPackageManager().getLaunchIntentForPackage(name);
+            if (launch != null) {
+                startActivity(launch);
+                return;
+            }
+        } catch (RuntimeException ignored) {}
+        toast("无法打开应用，请先停止 VPN 并重新选择");
     }
 
     private void pickApps(boolean connectAfter) {
@@ -315,6 +367,7 @@ public final class MainActivity extends Activity {
 
     private void vpnNote(TurboService.State state) {
         JSONObject core = state.core;
+        Ui.update(appAction, state.apps() ? "打开应用" : "选择应用");
         String note;
         if (!state.apps()) note = "选好应用后，点上方开关授权本机 VPN。仅转发 GitHub 加密连接，无需安装证书。";
         else if (core.optLong("vpn_received") > 0) {
@@ -323,13 +376,13 @@ public final class MainActivity extends Activity {
         } else if (core.optLong("vpn_failed") > 0) note = "已接入，但连接失败。请检查网络，或点击下方说明排查。";
         else if (core.optLong("vpn_opened") > 0) note = "已连到 GitHub，等待服务器返回数据。";
         else if (core.optLong("vpn_dns") > 0) note = "已命中 GitHub 域名，等待应用建立新连接。";
-        else note = "等待流量。请重新打开选中的 App 并刷新 GitHub 页面。";
+        else note = "等待流量。点「打开应用」后刷新 GitHub 仓库页面。";
         Ui.update(modeNote, note);
     }
 
     private void explainVpn() {
         new AlertDialog.Builder(this).setTitle("检查应用 VPN")
-                .setMessage("1. 选中实际发起请求的应用，点开关并允许系统 VPN。授权后重新打开它，刷新一个 GitHub 仓库。外部浏览器或下载器需要另外选中。\n\n"
+                .setMessage("1. 选中实际发起请求的应用，点开关并允许系统 VPN。授权后点「打开应用」，刷新一个 GitHub 仓库。外部浏览器或下载器需要另外选中。\n\n"
                         + "2. 回到首页。收到数据后会显示「已转发」。设置中的 VPN 统计只算选中应用，不含内置下载。连接数可能随请求结束变回 0。\n\n"
                         + "3. 如果一直等待，应用可能复用旧连接、缓存地址，或使用自己的加密 DNS。私人 DNS、其他 VPN 或直接连 IP 也可能绕过分流。可等缓存过期后重开 App。\n\n"
                         + "仅支持指定 GitHub 域名的 HTTPS（TCP 443）。不支持 SSH 和仅使用 QUIC 的客户端。VPN 优选线路，不解密内容，也不触发分段、重复 API 请求或网页增强。大文件建议分享公开链接到「下载」。")
@@ -348,7 +401,7 @@ public final class MainActivity extends Activity {
             return;
         }
         boolean apps = choice == Access.APPS;
-        java.util.Set<String> selected = Access.selected(this);
+        Set<String> selected = Access.selected(this);
         if (apps && selected.isEmpty()) {
             pickApps(true);
             return;

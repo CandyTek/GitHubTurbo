@@ -1,4 +1,4 @@
-# GitHubTurbo 0.7.0-beta.2
+# GitHubTurbo 0.7.0-beta.3
 
 适用于 Windows、Linux 和 Android 的 GitHub 本地加速器测试版。桌面版默认独立运行，通过本地 DNS、IP 优选、HTTPS 反代和 SNI 兼容策略改善 GitHub 网页、Raw、静态资源、Release、源码压缩包及 Git HTTPS 访问。额外 HTTP 代理是可选项，默认 `upstream: null`。
 

@@ -93,6 +93,8 @@ async fn run(
 ) -> io::Result<()> {
     let mut incoming = vec![0; MTU];
     let mut reply = vec![0; MTU];
+    let prepare = strategy.history.prepare(&state);
+    tokio::pin!(prepare);
     loop {
         let next = stack.process(|host| {
             let state = state.clone();
@@ -132,6 +134,7 @@ async fn run(
                 write(&tun, &reply[..size]).await?;
             }
             _ = stack.transfer() => {}
+            _ = &mut prepare => return Err(io::ErrorKind::Interrupted.into()),
             _ = timer => {}
         }
     }

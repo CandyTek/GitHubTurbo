@@ -11,6 +11,8 @@ import android.text.TextWatcher;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.WindowManager;
+import android.view.inputmethod.InputMethodManager;
 import android.widget.BaseAdapter;
 import android.widget.CheckBox;
 import android.widget.EditText;
@@ -72,7 +74,8 @@ final class AppPicker extends BaseAdapter {
         list.setAdapter(this);
         list.setDivider(null);
         int available = app.getResources().getConfiguration().screenHeightDp;
-        layout.addView(list, FULL, ui.dp(Math.min(360, Math.max(126, available - 334))));
+        int height = ui.dp(Math.min(360, Math.max(126, available - 334)));
+        layout.addView(list, new LinearLayout.LayoutParams(FULL, height, 1));
         empty = ui.center("正在读取可选应用…", 14, MUTED, false);
         layout.addView(empty, FULL, ui.dp(100));
         list.setEmptyView(empty);
@@ -84,6 +87,8 @@ final class AppPicker extends BaseAdapter {
         });
         list.setOnItemClickListener((parent, row, pos, id) -> {
             Entry item = getItem(pos);
+            app.getSystemService(InputMethodManager.class).hideSoftInputFromWindow(filter.getWindowToken(), 0);
+            filter.clearFocus();
             if (!selected.remove(item.name) && item.available) selected.add(item.name);
             updateCount();
             notifyDataSetChanged();
@@ -93,6 +98,9 @@ final class AppPicker extends BaseAdapter {
                 .setView(layout).setNegativeButton("取消", null)
                 .setPositiveButton("保存", null).create();
         dialog.show();
+        if (dialog.getWindow() != null) {
+            dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+        }
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(false);
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
             if (TurboService.state.connected()) {

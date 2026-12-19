@@ -25,23 +25,27 @@ impl Strategy {
         let start = Instant::now();
         let monitor = bulk::enabled(&state.optimization(), host);
         let epoch = self.history.epoch();
-        let mut chosen = None;
-        if monitor {
-            if let Some(avoid) = self.history.take(host) {
-                if let Ok(Ok(other)) = timeout(
-                    Duration::from_millis(1200),
-                    bulk::alternative(&state, host, avoid),
-                )
-                .await
-                {
-                    self.history.switched.fetch_add(1, Ordering::Relaxed);
-                    chosen = Some(other);
-                }
+        let prepared = if monitor {
+            self.history.take(host)
+        } else {
+            None
+        };
+        let stream = if let Some(address) = prepared {
+            let route = Route::Direct(address);
+            let other = async { state.dial(host, &route).await.map(|s| (s, true)) };
+            let fallback = async {
+                Box::pin(self.normal(&state, host))
+                    .await
+                    .map(|s| (s, false))
+            };
+            let (socket, switched) = self.choose(other, fallback).await?;
+            if switched && epoch == self.history.epoch() {
+                self.history.switched.fetch_add(1, Ordering::Relaxed);
+                state.cache_route_for(host, Traffic::Bulk, route).await;
             }
-        }
-        let stream = match chosen {
-            Some(verified) => verified,
-            None => self.normal(&state, host).await?,
+            socket
+        } else {
+            self.normal(&state, host).await?
         };
         self.last_ms
             .store(start.elapsed().as_millis() as u64, Ordering::Relaxed);
@@ -67,12 +71,15 @@ impl Strategy {
             .await
             .get(&traffic.key(host))
             .is_some_and(|entry| state.route_fresh(host, traffic, entry));
+        // The full route-selection future contains TLS and DNS races. Keep
+        // it off the tunnel thread's stack and allocate it only if polled.
+        let verified = async { Box::pin(state.connect(host)).await };
         if checked {
-            state.connect(host).await
+            verified.await
         } else if cached {
-            self.choose(state.connect(host), system(state, host)).await
+            self.choose(verified, system(state, host)).await
         } else {
-            self.choose(system(state, host), state.connect(host)).await
+            self.choose(system(state, host), verified).await
         }
     }
 
