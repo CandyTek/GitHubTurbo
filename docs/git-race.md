@@ -1,5 +1,7 @@
 # Git clone racing (`git_race`, experimental, off by default)
 
+> This is the historical 0.6.0 experiment. The current delayed design and limits are described in [Slow transfers](slow-transfers.md).
+
 ## Why
 
 Flow rescue keeps slow downloads moving by continuing them over new connections

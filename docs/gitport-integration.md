@@ -19,7 +19,7 @@ Dashboard, connection monitoring, cleanup, and diagnostics (`src/dashboard.html`
 
 `desktop.rs` (System Tray): Shares a process with the native recovery daemon (`src/tray.rs`). Double-click to open the dashboard; right-click to stop or resume operations. No persistent WebView; no polling to wait for the engine to exit.
 
-Route Warm-up (`main.rs`): Non-cooldown direct-connection candidates are persisted to disk and restored upon the next launch. Records from the last 24 hours are loaded; these are merely candidates and do not bypass TLS verification. Entries can be cleared via the dashboard.
+Route Warm-up (`lib.rs`): Non-cooldown direct-connection candidates are persisted to disk and restored upon the next launch. Records from the last 24 hours are loaded; these are merely candidates and do not bypass TLS verification. Entries can be cleared via the dashboard.
 
 HTTP/2 toggles control upstream negotiation. Changes are persisted to disk; the shared connection pool is cleared, and new requests will follow the updated policy, while existing leased connections are allowed to complete. A cache hit eliminates the need for a remote request, though it does not imply lower network latency to the origin.
 

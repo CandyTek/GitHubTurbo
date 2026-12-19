@@ -1,5 +1,6 @@
 use super::*;
 use crate::forward::HttpBody;
+use http_body_util::BodyExt;
 use hyper::{body::Incoming, Request, Response};
 use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
 use tokio::sync::Notify;
@@ -194,7 +195,20 @@ impl Default for Pool {
 pub struct IndependentRange;
 pub struct Exchange {
     pub response: Response<Incoming>,
+    pub replay: Option<Box<race::Replay>>,
+    pub prefix: std::collections::VecDeque<Result<hyper::body::Frame<bytes::Bytes>>>,
+    pub prefetched: u64,
     pub lease: Lease,
+    pub received_at: Instant,
+}
+impl Exchange {
+    pub fn into_http(self) -> (Response<HttpBody>, Lease, Instant) {
+        let mut response = self
+            .response
+            .map(|body| body.map_err(Into::into).boxed_unsync());
+        segmented::restore(response.body_mut(), self.prefix, self.prefetched);
+        (response, self.lease, self.received_at)
+    }
 }
 pub fn session_host(host: &str) -> bool {
     host == "github.com"
@@ -265,6 +279,7 @@ impl Pool {
         route: Option<&Route>,
         independent: bool,
         traffic: Traffic,
+        priority: bool,
     ) -> Result<Lease> {
         let pool = self.host(host, traffic).await?;
         // Re-evaluate bulk routes before reusing a connection: a previous slow
@@ -280,6 +295,7 @@ impl Pool {
         let exclusive = independent || traffic == Traffic::Bulk;
         let spread = traffic == Traffic::Latency
             && !exclusive
+            && !priority
             && route.is_none()
             && self.spread.load(Ordering::Relaxed);
         let room = if exclusive {
@@ -416,6 +432,9 @@ impl Pool {
             )
             .await??
         };
+        #[cfg(target_os = "android")]
+        let h2 = stream.get_ref().1.alpn_protocol() == Some(b"h2");
+        #[cfg(not(target_os = "android"))]
         let h2 = stream
             .get_ref()
             .negotiated_alpn()?
@@ -533,6 +552,31 @@ impl Pool {
     /// A new connection owned by the caller, outside the shared pools. Dropping
     /// the lease closes it, so a slow connection can never be handed out again.
     pub async fn flow(&self, state: &State, host: &str, route: &Route) -> Result<Lease> {
+        self.fresh(state, host, route, false).await
+    }
+    /// An existing idle channel cannot be carrying the primary. A spare
+    /// avoids route resolution and another TLS handshake for small reads.
+    pub async fn web_spare(&self, state: &State, host: &str) -> Option<Lease> {
+        let pool = self
+            .hosts
+            .lock()
+            .await
+            .get(&Traffic::Latency.key(host))?
+            .clone();
+        let lease = Self::pick(&pool, state, host, None, 1)?;
+        if matches!(lease.route(), Route::Proxy) {
+            return None;
+        }
+        self.reused.fetch_add(1, Ordering::Relaxed);
+        Some(lease)
+    }
+    pub async fn fresh(
+        &self,
+        state: &State,
+        host: &str,
+        route: &Route,
+        force_http1: bool,
+    ) -> Result<Lease> {
         let capacity = timeout(
             Duration::from_secs(3),
             self.capacity.clone().acquire_owned(),
@@ -546,7 +590,7 @@ impl Pool {
                 Arc::new(Notify::new()),
                 capacity,
                 Shape {
-                    force_http1: false,
+                    force_http1,
                     traffic: Traffic::Bulk,
                 },
             )
@@ -574,7 +618,7 @@ impl Pool {
         if ready {
             return Ok(false);
         }
-        self.acquire(state, host, None, false, Traffic::Latency)
+        self.acquire(state, host, None, false, Traffic::Latency, false)
             .await?;
         Ok(true)
     }
@@ -582,7 +626,7 @@ impl Pool {
         &self,
         state: &Arc<State>,
         host: &str,
-        request: Request<HttpBody>,
+        mut request: Request<HttpBody>,
         route: Option<&Route>,
         budget: Option<Duration>,
     ) -> Result<Exchange> {
@@ -591,6 +635,15 @@ impl Pool {
             state.prewarm.touch(host);
         }
         let independent = request.extensions().get::<IndependentRange>().is_some();
+        let plan = request.extensions_mut().remove::<race::Plan>();
+        // A queued metadata GET can paint an entire file list. Prefer an
+        // existing multiplexed connection over waiting for more web capacity.
+        // A conditional request still benefits from priority even though
+        // it will never be duplicated.
+        let priority = host == "github.com"
+            && request.method() == hyper::Method::GET
+            && state.optimization().repo_boost
+            && race::Plan::metadata(host, request.uri().path());
         // Classic WebSocket upgrades need their own HTTP/1.1 connection. An h2
         // channel cannot carry an HTTP/1.1 Upgrade or become an exclusive tunnel.
         let lease = if request.headers().contains_key("upgrade") {
@@ -621,7 +674,7 @@ impl Pool {
             Lease(Arc::new(channel))
         } else {
             let lease = self
-                .acquire(state, host, route, independent, traffic)
+                .acquire(state, host, route, independent, traffic, priority)
                 .await?;
             if traffic == Traffic::Latency && route.is_none() {
                 if let Ok(pool) = self.host(host, traffic).await {
@@ -630,6 +683,18 @@ impl Pool {
             }
             lease
         };
+        if let Some(plan) = plan {
+            return plan.send(state, host, lease, request, budget).await;
+        }
+        Self::exchange(state, host, lease, request, budget).await
+    }
+    pub async fn exchange(
+        state: &State,
+        host: &str,
+        lease: Lease,
+        request: Request<HttpBody>,
+        budget: Option<Duration>,
+    ) -> Result<Exchange> {
         let work = lease.request(host, request);
         let response: Result<_> = if let Some(budget) = budget {
             match timeout(budget, work).await {
@@ -640,7 +705,23 @@ impl Pool {
             work.await
         };
         match response {
-            Ok(response) => Ok(Exchange { response, lease }),
+            Ok(response) => {
+                if routing::rate_limited(response.status().as_u16(), response.headers())
+                    || (host == "api.github.com" && routing::quota_spent(response.headers()))
+                {
+                    state
+                        .health
+                        .throttle(host, lease.route(), response.headers());
+                }
+                Ok(Exchange {
+                    response,
+                    replay: None,
+                    prefix: Default::default(),
+                    prefetched: 0,
+                    lease,
+                    received_at: Instant::now(),
+                })
+            }
             Err(e) => {
                 lease.0.closed.store(true, Ordering::Relaxed);
                 state

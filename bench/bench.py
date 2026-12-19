@@ -30,6 +30,12 @@ RUNS = HERE/'runs'
 WORK = HERE/'work'
 BIN = HERE/'binaries'
 CASES = json.loads((HERE/'cases.json').read_text(encoding='utf-8'))
+FEATURES = ('version','probe_reuse','range_memo','range_pipeline','adaptive_split',
+            'segmented_downloads','flow_rescue','prewarm','git_race','archive_race',
+            'repo_boost','download_boost')
+FOCUS = {'git_race':['git-medium'], 'archive_race':['source-zip'],
+         'repo_boost':['repo-files','repo-commit','repo-release'],
+         'download_boost':['release-full']}
 CLIENT = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 CREATE_FLAGS = 0x08000000 if os.name == 'nt' else 0
 TOKEN = secrets.token_hex(24)
@@ -238,7 +244,7 @@ class Sidecar:
 
     def status(self):
         s = local(self.control+'/status')
-        return {k:s[k] for k in ('pool','cache','health','downloaded_bytes','uploaded_bytes','range_memo','warm_tls','transfers','routes','host_sources','transfer_history','rescue','prewarm','git_race') if k in s}
+        return {k:s[k] for k in ('pool','cache','health','downloaded_bytes','uploaded_bytes','range_memo','warm_tls','transfers','routes','host_sources','transfer_history','rescue','prewarm','git_race','archive_race','repo_boost') if k in s}
 
 def resolve(host, cancel):
     # Dedicated bootstrap bypasses Windows hosts/NRPT and all proxy environment variables.
@@ -261,7 +267,17 @@ def resolve(host, cancel):
     return list(dict.fromkeys(addresses))
 
 SAFE_HEADERS = ('content-range','content-length','content-encoding','etag','age','cache-control',
-    'x-github-turbo-route','x-github-turbo-split','x-github-turbo-cache','x-github-turbo-upstream')
+    'x-github-turbo-route','x-github-turbo-split','x-github-turbo-cache','x-github-turbo-upstream',
+    'x-github-turbo-race','x-ratelimit-remaining','retry-after')
+
+def rate_limited(row):
+    headers = row.get('headers',{})
+    code = str(row.get('code'))
+    edges = row.get('app_after',{}).get('health',{}).get('edges',[])
+    return (code=='429' or (code=='403' and ('retry-after' in headers or headers.get('x-ratelimit-remaining')=='0'))
+            or (row.get('final_host')=='api.github.com' and headers.get('x-ratelimit-remaining')=='0')
+            or 'requested URL returned error: 429' in row.get('error','')
+            or any(edge.get('throttled') for edge in edges))
 
 def final_headers(path):
     # Never keep Location, cookies, signed redirects or response body in the exported report.
@@ -290,16 +306,33 @@ def validate(case, path, code, headers):
         reasons.append('sha256_mismatch')
     if case.get('range') and headers.get('content-range') != 'bytes %s/%s'%(case['range'],case['total']):
         reasons.append('content_range_mismatch')
-    if case.get('validator') and path.exists():
+    if case.get('validator') and not length:
+        reasons.append('missing_response_body')
+    elif case.get('validator'):
         data = path.read_bytes()
         if case['validator'] == 'html' and not (b'<html' in data[:8192].lower() and b'Hello-World' in data):
             reasons.append('invalid_repository_html')
-        if case['validator'] == 'repository':
+        if case['validator'] == 'release_assets' and (
+                b'/cli/cli/releases/download/v2.103.3/gh_2.103.3_checksums.txt' not in data or
+                b'gh_2.103.3_linux_arm64.tar.gz' not in data):
+            reasons.append('invalid_release_assets')
+        if case['validator'] in ('repository','latest_commit','tree_commits'):
             try:
-                if json.loads(data).get('full_name') != 'octocat/Hello-World':
-                    reasons.append('wrong_repository')
+                item = json.loads(data)
+                if case['validator'] == 'repository':
+                    if item.get('full_name') != 'octocat/Hello-World':
+                        reasons.append('wrong_repository')
+                else:
+                    if case['validator'] == 'tree_commits':
+                        item = item['entries']['README.md']
+                    oid = item.get('oid','')
+                    if (not re.fullmatch('[0-9a-f]{40}',oid) or
+                            item.get('url') != '/cli/cli/commit/'+oid or not item.get('shortMessageHtmlLink')):
+                        reasons.append('invalid_commit_details')
             except ValueError:
                 reasons.append('invalid_json')
+            except (AttributeError,TypeError,KeyError):
+                reasons.append('invalid_json_structure')
     return reasons, length, actual
 
 def summary(rows):
@@ -406,7 +439,7 @@ class Runner:
     def http(self, case, route, tag):
         output, header = self.dir/(tag+'.body'), self.dir/(tag+'.headers')
         timeout = self.options['timeout']
-        args = ['curl.exe','--silent','--show-error','--fail','--location','--compressed',
+        args = ['curl.exe','--disable','--silent','--show-error','--fail','--location','--compressed',
             '--proto','=https','--proto-redir','=https','--connect-timeout','8','--max-time',str(timeout),
             '--max-filesize','33554432','--dump-header',str(header),'--output',str(output),
             '--user-agent','GitHubTurbo-Benchmark/1','--write-out','%{json}']
@@ -423,6 +456,9 @@ class Runner:
             args += ['--noproxy','','--proxy','http://'+proxy]
         if 'range' in case:
             args += ['--range',case['range']]
+        if case.get('validator') in ('tree_commits','latest_commit','release_assets'):
+            accept = 'text/html' if case['validator']=='release_assets' else 'application/json'
+            args += ['--header','X-Requested-With: XMLHttpRequest','--header','Accept: '+accept]
         p = command(args+[case['url']],timeout+4,self.cancel)
         try:
             metrics = json.loads(p['stdout'])
@@ -486,16 +522,19 @@ class Runner:
         if clone['exit']==0:
             head = command(['git','-C',str(target),'rev-parse','HEAD'],5,self.cancel)
             fsck = command(['git','-C',str(target),'fsck','--no-reflogs'],10,self.cancel)
-            fetch = command(args+['-C',str(target),'fetch','--depth=1','origin'],self.options['timeout'],self.cancel)
-            row.update(head=head['stdout'].strip(),fetch_seconds=fetch['wall_seconds'],fetch_exit=fetch['exit'],
-                fsck_exit=fsck['exit'],
-                bytes=sum(p.stat().st_size for p in (target/'.git/objects').rglob('*') if p.is_file()))
-            row['bps'] = row['bytes']/max(row['seconds'],.000001)
-            row['success'] = row['head']==case['head'] and fsck['exit']==0 and fetch['exit']==0
+            row.update(head=head['stdout'].strip(),fsck_exit=fsck['exit'])
+            row['success'] = row['head']==case['head'] and fsck['exit']==0
+            row['timeout'] = row['timeout'] or fsck['timeout']
             if not row['success']:
-                row['errors'].append('commit_fsck_or_fetch_failed')
-                row['fetch_error']=re.sub(r'https?://\S+','[URL]',fetch['stderr'])[-500:]
-                row['timeout']=row['timeout'] or fetch['timeout'] or fsck['timeout']
+                row['errors'].append('commit_or_fsck_failed')
+            elif self.options['feature'] not in FOCUS:
+                fetch = command(args+['-C',str(target),'fetch','--depth=1','origin'],self.options['timeout'],self.cancel)
+                row.update(fetch_seconds=fetch['wall_seconds'],fetch_exit=fetch['exit'])
+                if fetch['exit']!=0:
+                    row['success']=False
+                    row['errors'].append('fetch_failed')
+                    row['fetch_error']=re.sub(r'https?://\S+','[URL]',fetch['stderr'])[-500:]
+                    row['timeout']=row['timeout'] or fetch['timeout']
         objects=target/'.git/objects'
         if objects.is_dir():
             row['bytes']=sum(p.stat().st_size for p in objects.rglob('*') if p.is_file())
@@ -564,10 +603,20 @@ class Runner:
                             try:
                                 if route=='direct' and not self.addresses.get(urllib.parse.urlsplit(case['url']).hostname):
                                     raise RuntimeError('Independent DNS unavailable; refuse contaminated fallback')
+                                run_case = self.git if case['kind']=='git' else self.http
+                                primer = None
                                 if phase=='warm' and self.options['phases']=='warm':
-                                    primer = self.git(case,route,tag+'-primer') if case['kind']=='git' else self.http(case,route,tag+'-primer')
+                                    primer = run_case(case,route,tag+'-primer')
                                     self.report.setdefault('primers',[]).append({'tag':tag,'success':primer['success']})
-                                result = self.git(case,route,tag) if case['kind']=='git' else self.http(case,route,tag)
+                                    if before is not None:
+                                        # A losing backup can report a quota limit even
+                                        # when the winning warm-up response was a 200.
+                                        primer['app_after'] = self.sidecars[route].status()
+                                if primer and rate_limited(primer):
+                                    result = dict(primer,is_primer=True,success=False,
+                                                  errors=primer.get('errors',[])+['rate_limited_during_warmup'])
+                                else:
+                                    result = run_case(case,route,tag)
                             except Cancelled:
                                 raise
                             except Exception as e:
@@ -575,10 +624,13 @@ class Runner:
                             result.update(case=case['id'],route=route,phase=phase,round=round_no+1,utc=utc())
                             if before is not None:
                                 result['app_before'] = before
-                                result['app_after'] = self.sidecars[route].status()
+                                if 'app_after' not in result:
+                                    result['app_after'] = self.sidecars[route].status()
                             with self.lock:
                                 self.report['rows'].append(result)
                                 self.save()
+                            if rate_limited(result):
+                                raise RuntimeError('上游已限流，已停止后续测速。请等待限流解除。')
             self.report['state'] = 'completed'
         except (Cancelled,KeyboardInterrupt):
             self.report['state'] = 'cancelled'
@@ -613,18 +665,20 @@ ACTIVE_LOCK = threading.Lock()
 
 def options(value):
     routes = value.get('routes',['baseline','candidate'])
-    cases = value.get('cases',[c['id'] for c in CASES if c['suite']=='quick'])
+    feature = value.get('feature','version')
+    if feature not in FEATURES:
+        raise ValueError('Unknown experiment')
+    focus = FOCUS.get(feature)
+    cases = value.get('cases',focus or [c['id'] for c in CASES if c['suite']=='quick'])
     if not isinstance(routes,list) or not routes or len(set(routes))!=len(routes) or any(r not in ('direct','baseline','candidate','gitport','proxy') for r in routes):
         raise ValueError('Invalid routes')
     if not isinstance(cases,list) or not cases or any(c not in [x['id'] for x in CASES] for c in cases):
         raise ValueError('Invalid cases')
-    rounds,timeout = int(value.get('rounds',3)),int(value.get('timeout',30))
-    phases = value.get('phases','both')
+    rounds = int(value.get('rounds',1 if focus else 3))
+    timeout = int(value.get('timeout',120 if focus and feature!='repo_boost' else 30))
+    phases = value.get('phases','cold' if focus else 'both')
     if not 1<=rounds<=10 or not 5<=timeout<=300 or phases not in ('both','cold','warm'):
         raise ValueError('Rounds 1..10; timeout 5..300; phases cold/warm/both')
-    feature = value.get('feature','version')
-    if feature not in ('version','probe_reuse','range_memo','range_pipeline','adaptive_split','segmented_downloads','flow_rescue','prewarm','git_race'):
-        raise ValueError('Unknown experiment')
     fixed_ips=value.get('fixed_ips')
     if fixed_ips is None:
         fixed_ips={}
@@ -644,6 +698,13 @@ def options(value):
             common={'range_memo':False,'adaptive_split':False,'segmented_downloads':True}
         if feature=='range_memo':
             common={'segmented_downloads':True}
+        if feature=='download_boost':
+            common={'flow_rescue':True,'segmented_downloads':False}
+        if focus:
+            # Do not let background traffic, a different experiment or the
+            # official Release API turn a focused comparison into extra work.
+            common.update(prewarm=False,host_sources=False,release_api_fallback=False)
+            common.update({key:False for key in FOCUS if key!=feature})
         value['baseline_options'] = dict(common,**{feature:False})
         value['candidate_options'] = dict(common,**{feature:True})
     return {'routes':routes,'cases':cases,'rounds':rounds,'timeout':timeout,'phases':phases,
@@ -680,7 +741,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if path=='/':
             return self.send(200,(HERE/'index.html').read_bytes().replace(b'__TOKEN__',TOKEN.encode()),'text/html; charset=utf-8')
         if path=='/api/info':
-            return self.send(200,{'name':'GitHubTurbo Benchmark','cases':CASES,'baseline':(BIN/'baseline.exe').exists(),'candidate':(ROOT/'dist/github-turbo.exe').exists(),
+            return self.send(200,{'name':'GitHubTurbo Benchmark','cases':CASES,'focus':FOCUS,'baseline':(BIN/'baseline.exe').exists(),'candidate':(ROOT/'dist/github-turbo.exe').exists(),
                 'available':{'gitport':listening(7810) and listening(7811),'proxy':listening(10808)}})
         if path=='/api/runs':
             runs = []
@@ -762,16 +823,16 @@ def main():
     freeze = sub.add_parser('freeze'); freeze.add_argument('--exe',default=str(ROOT/'dist/github-turbo.exe'))
     run = sub.add_parser('run')
     run.add_argument('--routes',default='baseline,candidate')
-    run.add_argument('--cases',default='raw,css,release-small')
-    run.add_argument('--rounds',type=int,default=3)
-    run.add_argument('--timeout',type=int,default=30)
-    run.add_argument('--phases',default='both')
+    run.add_argument('--cases')
+    run.add_argument('--rounds',type=int)
+    run.add_argument('--timeout',type=int)
+    run.add_argument('--phases')
     run.add_argument('--candidate')
     run.add_argument('--baseline')
     run.add_argument('--candidate-options',type=json.loads)
     run.add_argument('--baseline-options',type=json.loads)
     run.add_argument('--fixed-ips',type=json.loads,help='Controlled comparison: same public IP mapping on both Turbo instances')
-    run.add_argument('--feature',default='version',choices=['version','probe_reuse','range_memo','range_pipeline','adaptive_split','segmented_downloads','flow_rescue','prewarm','git_race'])
+    run.add_argument('--feature',default='version',choices=FEATURES)
     run.add_argument('--require-success',action='store_true')
     args = parser.parse_args()
     if args.action=='freeze':
@@ -804,8 +865,10 @@ def main():
             if ACTIVE:
                 ACTIVE.cancel.set()
     else:
-        value = vars(args)
-        value['routes'],value['cases'] = args.routes.split(','),args.cases.split(',')
+        value = {k:v for k,v in vars(args).items() if v is not None}
+        value['routes'] = args.routes.split(',')
+        if args.cases is not None:
+            value['cases'] = args.cases.split(',')
         runner = Runner(options(value))
         print('Run '+runner.id,flush=True)
         try:

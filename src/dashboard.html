@@ -1,10 +1,144 @@
 <!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>GitHubTurbo · 本地加速</title>
 <style>:root{color-scheme:dark;--bg:#0c111a;--panel:#141c29;--line:#263449;--muted:#92a1b9;--green:#68dfb4;--blue:#8bbaff}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:#edf2fc;font:15px/1.6 system-ui,sans-serif}main{max-width:1200px;margin:auto;padding:44px 26px}header{display:flex;justify-content:space-between;align-items:center;gap:18px}h1{font-size:34px;letter-spacing:-1px;margin:5px 0}h2{font-size:18px;margin:0 0 14px}p,small{color:var(--muted)}.tag{color:var(--green);border:1px solid #2d5a50;border-radius:24px;padding:7px 16px}.cards{display:grid;grid-template-columns:repeat(4,1fr);gap:14px;margin:26px 0}.card,section{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:21px}.value{font-size:29px;font-weight:650;line-height:1.3;margin:9px 0}.layout{display:grid;grid-template-columns:2fr 1fr;gap:16px}section{margin-bottom:16px}table{border-collapse:collapse;width:100%;font-size:13px}th,td{text-align:left;padding:12px 7px;border-bottom:1px solid var(--line);word-break:break-word}th{color:var(--muted);font-weight:500}.scroll{overflow:auto}button{font:inherit;background:#233752;color:#edf2fc;border:1px solid #354d6b;border-radius:8px;padding:8px 13px;cursor:pointer}button:hover{background:#2c4669}button:disabled{opacity:.5;cursor:wait}.danger{background:#38232b;border-color:#654052}.toolbar{display:flex;gap:8px;flex-wrap:wrap;margin-top:16px}.option{display:flex;justify-content:space-between;gap:18px;padding:12px 0;border-bottom:1px solid var(--line)}input{accent-color:var(--green);width:18px;height:18px}.muted{color:var(--muted)}.ok{color:var(--green)}.warn{color:#e7b56a}a{color:var(--blue)}code{font-size:13px;color:#c2d8fb}#message{min-height:25px;color:var(--green)}.events{font:12px/1.9 ui-monospace,monospace;max-height:180px;overflow:auto;word-break:break-all}details{margin:12px 0}summary{cursor:pointer;color:var(--blue)}.fold{margin:0}.fold>summary{list-style:none;display:flex;justify-content:space-between;align-items:center;gap:12px;color:inherit}.fold>summary::-webkit-details-marker{display:none}.fold>summary h2{margin:0}.fold>summary span::after{content:' ▾'}.fold[open]>summary span{font-size:0}.fold[open]>summary span::after{content:'收起 ▴';font-size:13px}.fold[open]>summary{margin-bottom:14px}pre{white-space:pre-wrap;font:12px/1.7 ui-monospace,monospace;color:var(--muted);background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:14px;margin:10px 0 0}.deps{display:flex;flex-wrap:wrap;gap:6px;margin:10px 0}.deps code{border:1px solid var(--line);border-radius:6px;padding:2px 8px}footer{color:var(--muted);margin-top:25px;font-size:12px}@media(max-width:850px){.layout{grid-template-columns:1fr}.cards{grid-template-columns:repeat(2,1fr)}}
+
+:root{--accent:#79e1bc;--soft:#101724}
+main{padding-top:30px}
+.layout{grid-template-columns:minmax(0,1.85fr) minmax(310px,1fr)}
+.layout>*{min-width:0}
+.tag{flex-shrink:0}
+section{scroll-margin-top:20px}
+p{margin:8px 0 14px}
+.heading,.switch-label{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.heading h2{margin:0}
+#focus .hint{margin-bottom:18px}
+.hint{font-size:13px;color:#a8b6cc}
+.scenarios{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+.scenario{background:var(--soft);border:1px solid var(--line);border-radius:11px;padding:17px 18px;min-width:0}
+.scenario.enabled{border-color:#306657}
+.switch-label{cursor:pointer;font-weight:650;font-size:16px}
+.switch-label input{appearance:none;cursor:pointer;flex:none;width:42px;height:24px;border-radius:30px;background:#354259;margin:0;padding:3px;transition:background-color .12s}
+.switch-label input:before{content:'';display:block;width:18px;height:18px;border-radius:50%;background:#c3cbda;transition:transform .12s}
+.switch-label input:checked{background:var(--accent)}
+.switch-label input:checked:before{transform:translateX(18px);background:#103327}
+input:disabled{opacity:.5;cursor:default}
+:focus-visible{outline:2px solid var(--blue);outline-offset:4px}
+.scenario p{font-size:14px;color:#b2bed0;margin:6px 0 10px}
+.scenario .stats{display:block;color:#a5b9d7;font:13px/1.6 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+.scenario.enabled .stats{color:var(--accent)}
+.scenario details{margin:10px 0 0;font-size:13px}
+.scenario details[open]{border-top:1px solid var(--line);padding-top:10px}
+.scenario details p,.scenario details li,.recovery li{color:#b2bed0;font-size:13px;line-height:1.75}
+.scenario details ul,.recovery ul{padding-left:19px;margin:10px 0}
+.scenario details li+li,.recovery li+li{margin-top:6px}
+.recovery{margin-top:14px;font-size:14px}
+.scenario code{overflow-wrap:anywhere}
+#message{min-height:0;margin:0;font-size:13px}
+#message.warn,.scenario .warn{color:#ffcd82}
+.option{cursor:pointer;gap:10px;align-items:center;font-size:14px}
+.option small{display:block;font-weight:400;font-size:12px;line-height:1.6;margin-top:3px}
+.option input{flex-shrink:0}
+.option:has(input:disabled){cursor:default}
+.summary-label{font-size:13px;font-weight:500}
+#events{max-height:300px}
+@media(max-width:850px){.layout{grid-template-columns:1fr}.scenarios{grid-template-columns:1fr}.heading{flex-wrap:wrap}.value{font-size:24px}main{padding:22px 15px}.card,section{padding:16px}.scenario{padding:14px}}
+@media(max-width:520px){header{align-items:start;flex-direction:column;gap:10px}h1{font-size:29px}.cards{gap:10px;margin:18px 0}.value{font-size:20px}.card{padding:12px}.card small{font-size:12px}th,td{padding:10px 5px;font-size:12px}.toolbar button{font-size:14px}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
 </style></head><body><main><header><div><small>LOCAL · PRIVATE · DIRECT FIRST</small><h1>GitHubTurbo</h1><span class="muted">让 GitHub 网页、源码与下载走更合适的线路</span></div><span class="tag" id="health">连接中</span></header>
 <div class="cards"><div class="card"><small>当前出口</small><div class="value" id="mode">—</div><small id="uptime">—</small></div><div class="card"><small>已下载</small><div class="value" id="bytes">—</div><small id="speed">—</small></div><div class="card"><small>连接复用</small><div class="value" id="reuse">—</div><small id="protocol">—</small></div><div class="card"><small>静态缓存命中</small><div class="value" id="hits">—</div><small id="cache">—</small></div></div>
+<section id="focus" aria-labelledby="focus-title">
+  <div class="heading">
+    <h2 id="focus-title">慢请求加速</h2>
+    <span id="message" role="status" aria-live="polite"></span>
+  </div>
+  <p class="hint" id="focus-hint">这些选项默认关闭。按遇到的慢点开启，保存后对新请求生效。统计从引擎启动时开始累计。</p>
+  <div class="scenarios">
+    <article class="scenario">
+      <label class="switch-label"><span>Git 克隆与拉取</span><input id="git_race" type="checkbox" role="switch" disabled aria-describedby="git-note"></label>
+      <p id="git-note">适合 HTTPS 克隆、fetch 和 pull 在接收对象时速度忽快忽慢的情况。</p>
+      <span class="stats" id="git-stats">等待读取统计</span>
+      <details><summary>什么时候会重复请求</summary>
+        <ul>
+          <li>先用原来的连接取对象。收到 1 MiB 或完整回复立即使用。850 毫秒时若已稳定传入 512 KiB 也会直接使用，否则再开一条经过证书校验的连接。首条连接使用 HTTP/2 时，第一条备用连接会尝试 HTTP/1.1。首个成功响应头到达后最多比较 5 秒，此时进度条可能暂时不动。</li>
+          <li>只处理 GitHub 上的匿名 <code>git-upload-pack</code> 请求，只识别含 <code>want</code> 的对象请求。支持普通和 gzip 请求体，声明长度及解压后大小均不得超过 1 MiB。跳过 push、SSH、带认证头或 Cookie 的请求和普通引用列表。仅使用单命令隧道时不生效。</li>
+          <li>开头传完后很快掉速或中断时，仍可尝试一次逐字节核对后接手，条件见下方“传到一半怎么办”。前后合计最多额外尝试两次，GitHub 可能需要多生成两份 pack。</li>
+        </ul>
+        <p>频繁拉小仓库、按流量计费或遇到限流时建议关闭。配置项 <code>git_race</code>。</p>
+      </details>
+    </article>
+    <article class="scenario">
+      <label class="switch-label"><span>Release 大文件提前并行</span><input id="download_boost" type="checkbox" role="switch" disabled aria-describedby="download-note boost-reason"></label>
+      <p id="download-note">单条连接能下，但速度一直上不去时，让更多连接早点接手。</p>
+      <span class="stats" id="download-stats">等待读取统计</span>
+      <small class="warn" id="boost-reason"></small>
+      <details><summary>触发速度、流量与兼容性</summary>
+        <ul>
+          <li>依赖下方的“慢连接救援”。开启后，等上游约 600 毫秒、速度低于 4 MiB/s 且还剩至少 1 MiB 时，最多加开四条分段连接。关闭后恢复 1 秒、512 KiB/s 的常规救援门槛。</li>
+          <li>提前并行只处理 release-assets 和 objects 域名下至少 4 MiB、有强 ETag、长度明确且未压缩的文件。原连接会继续下载，直到备用连接实际领先。每段核对版本、字节区间和长度，按序交给下载器。</li>
+          <li>支持从指定位置续到文件末尾的单段请求（<code>bytes=N-</code>），剩余至少 4 MiB 且起点、版本和长度吻合才介入。跳过限定终点和多段请求。</li>
+          <li>每段约 1～2 MiB，最多暂存 8 MiB 等待按序发送。多条连接速度相近时保留进度，优先帮助停住或比其他连接慢一半以上的分段。额外握手、重叠字节和重试会消耗带宽。上游不支持 Range 或总带宽有限时可关闭。与旧版“主动分段试探”互斥。</li>
+        </ul>
+        <p>“提前并行”只统计本开关触发的尝试，“救援完成”包括常规救援和原连接兜底。分段贡献仅累计经过核对并填补缺失区间的字节，重叠部分不会重复计算。“换线”统计因超时、停顿或严重落后而被放弃的分段连接。配置项 <code>download_boost</code>。</p>
+      </details>
+    </article>
+    <article class="scenario">
+      <label class="switch-label"><span>源码 ZIP 与 tar.gz</span><input id="archive_race" type="checkbox" role="switch" disabled aria-describedby="archive-note"></label>
+      <p id="archive-note">适合点 Download ZIP 后开始很快，进度却长时间不动的情况。</p>
+      <span class="stats" id="archive-stats">等待读取统计</span>
+      <details><summary>为什么要比较正文</summary>
+        <ul>
+          <li>GitHub 的 <code>codeload.github.com</code> 通常动态生成源码包，无法按固定区间续传。先用普通 GET，收到 1 MiB 或完整文件立即使用。900 毫秒时若已稳定传入 512 KiB 也会直接使用，否则启动一个备用请求。前后合计最多额外尝试两次。</li>
+          <li>首条连接使用 HTTP/2 时，第一条备用连接尝试 HTTP/1.1。比较时看已收到的数据、传输速度和近期停顿。首个成功响应头到达后最多比较 5 秒，随后只保留一个上游响应。若开头很快、随后停住，可尝试从头核对后接手，条件见下方“传到一半怎么办”。</li>
+          <li>带查询参数、Authorization、Range 或条件请求头时跳过。浏览器的 Cookie 只发给相同的 GitHub 主机，不会交给第三方。多次生成压缩包会占用服务器资源并增加流量。</li>
+        </ul>
+        <p>如果多条线路都慢或下载很小，可关闭这一项。配置项 <code>archive_race</code>。</p>
+      </details>
+    </article>
+    <article class="scenario">
+      <label class="switch-label"><span>文件提交信息与 Release 列表</span><input id="repo_boost" type="checkbox" role="switch" disabled aria-describedby="repo-note"></label>
+      <p id="repo-note">仓库页面已经打开，文件行的提交消息或附件列表还在显示灰色占位条时使用。</p>
+      <span class="stats" id="repo-stats">等待读取统计</span>
+      <details><summary>加速哪些请求，登录后怎样处理</summary>
+        <ul>
+          <li>文件提交、最新提交、Release 附件三个只读接口优先复用现有 HTTP/2 连接。650 毫秒仍未完成时可另试一次，优先使用空闲连接。不会为普通脚本、整页或 GitHub API 发出额外请求。</li>
+          <li>最多比较前 256 KiB，首个成功响应头到达后最多比较 3 秒。全局最多同时发出两个网页备用请求。提交消息和附件列表始终来自 GitHub，不存入公开缓存。</li>
+          <li>已登录时允许同一主机携带原 Cookie 再读取一次。带认证头、查询参数、Range 或条件头的请求跳过。不会提前读取其他仓库，也不会缓存账号页面。</li>
+        </ul>
+        <p>服务器计算慢、浏览器执行脚本慢时可能改善有限。遇到限流可关闭。配置项 <code>repo_boost</code>。</p>
+      </details>
+    </article>
+  </div>
+  <details class="recovery"><summary>Git 和源码包传到一半怎么办</summary>
+    <ul>
+      <li>只在对应开关已打开、仍有一次备用机会时尝试。每个传输在内存中保留已交付的前缀，最多 8 MiB，全局最多跟踪两个。超过上限就释放，不写入磁盘。带 Cookie、认证头、查询参数或回复设置 Cookie 时不接手。</li>
+      <li>上游连续停顿 2.5 秒、累计等待约 6 秒且速度低于 64 KiB/s，或读取中断时，可另开一次请求从头追赶。原连接仍能传输就继续使用。初次比较和追赶阶段各自最多同时保留两路，额外流量可能达到数 MiB。</li>
+      <li>核对文件类型、长度、编码、版本等响应头，再逐字节比较已交付的全部数据。完全吻合且新连接已领先才接手。重新打包、分支更新等可能导致内容不同。如果内容不一致、原连接恢复后备用连接持续落后，或 60 秒仍未赶上，就放弃备用连接。此时若原连接也已断开，需要重新克隆或下载。</li>
+    </ul>
+  </details>
+  <p class="hint" style="margin:15px 0 0">“稳定直用”表示主连接已稳定传入至少 512 KiB，省去初次备用请求。“备用胜出”统计初次比较，“核对接手”显示成功接手次数和追赶请求数。“最近判定”从发送主请求算起，不含首次建连和后续下载时间。“舍弃”统计已读入的落选正文和追赶时核对过的重复字节，实际网络开销可能更高。如果多次尝试都很少胜出，可关闭对应选项。遇到明确限流，同一域名暂停备用请求至少 5 分钟。若服务器给出更长的数字等待时间，最长暂停 24 小时。所有请求均校验原域名证书，不使用公共镜像。</p>
+</section>
 <div class="layout"><div><section><h2>当前线路</h2><div class="scroll"><table><thead><tr><th>域名</th><th>出口</th><th>连接</th><th>缓存年龄</th></tr></thead><tbody id="routes"></tbody></table></div><p id="empty">首次访问会学习线路，之后跨浏览器、Git 和下载器复用。</p></section><section><h2>线路健康</h2><div class="scroll"><table><thead><tr><th>域名</th><th>线路</th><th>响应估计</th><th>状态</th></tr></thead><tbody id="edges"></tbody></table></div><p class="muted">失败按域名与出口分别冷却；其他域名继续正常访问。网页按连接延迟优先；Release、归档和 Git 独立选路，完整传输超过 4 MiB 后学习吞吐。短片段不参与评分。</p></section></div>
-<aside><section><h2>优化选项</h2><label class="option"><span>HTTP/2 与连接复用</span><input id="http2" type="checkbox"></label><label class="option"><span>公开静态资源缓存</span><input id="public_cache" type="checkbox"></label><label class="option"><span>大文件与媒体分段（实验）</span><input id="segmented_downloads" type="checkbox"></label><label class="option"><span>三个 hosts 来源补充候选</span><input id="host_sources" type="checkbox"></label><label class="option"><span>下载选路学习实际吞吐</span><input id="adaptive_routing" type="checkbox"></label><label class="option"><span>下载变慢时自动换连接续传</span><input id="flow_rescue" type="checkbox"></label><label class="option"><span>提前连接常用站点</span><input id="prewarm" type="checkbox"></label><label class="option"><span>Git 克隆双连接竞速（实验）</span><input id="git_race" type="checkbox"></label><label class="option"><span>区域 IP 种子兜底</span><input id="seed_routes" type="checkbox"></label><label class="option"><span>复用已验证 TLS 探测连接</span><input id="probe_reuse" type="checkbox"></label><label class="option"><span>记住不利的分段探测</span><input id="range_memo" type="checkbox"></label><label class="option"><span>单流与分段首批竞速</span><input id="adaptive_split" type="checkbox"></label><label class="option"><span>分段流水线（实验）</span><input id="range_pipeline" type="checkbox"></label><p id="download-hints" class="muted"></p><p>开关即时生效并保存。分段需强 ETag 和规范 Range；缓存遵守上游指令，跳过 Cookie、认证和签名链接。</p><div class="toolbar"><button id="clear">清空缓存</button><button id="reset">重新选路</button></div></section><section><h2>最近事件</h2><div id="events" class="events muted">暂无事件</div></section></aside></div>
-<section><h2>运行与恢复</h2><p id="run-help">当前设备启用后，常见 GitHub 地址会被自动接入。关闭网页不影响加速；托盘可打开面板或停止。<code>Stop.cmd</code> 会恢复系统设置，异常残留可用 <code>Recover.cmd</code> 修复。</p><p>已有 HTTP 代理可以在 <code>config.json</code> 配置 <code>upstream</code> 后重新启用，默认无需代理。自带远程代理、独立证书库或固定 IP 的应用可能需要单独接入。</p><div class="toolbar"><button id="export">导出诊断</button><button id="stop" class="danger">停止加速并恢复设置</button><a href="/status">查看原始状态</a><a href="#licenses">开源许可与致谢</a></div><p id="message" role="status"></p></section>
+<aside><section>
+<h2>基础设置</h2>
+<label class="option"><span>慢连接救援<small>大文件掉速、断开或尾段卡住时从已收位置续传。</small></span><input id="flow_rescue" type="checkbox" disabled></label>
+<label class="option"><span>Release 下载失败时查询官方 API<small>沿用旧版默认值。匿名公开附件遇到服务器错误或错误节点时，最多额外查询两次 api.github.com 以取得下载地址。限额紧张可关闭，仍可使用常规下载和慢连接救援。</small></span><input id="release_api_fallback" type="checkbox" disabled></label>
+<label class="option"><span>常用站点预热<small>提前建立连接，不发送网页请求。</small></span><input id="prewarm" type="checkbox" disabled></label>
+<label class="option"><span>上游 HTTP/2<small>复用支持多路传输的连接，关闭后使用 HTTP/1.1。</small></span><input id="http2" type="checkbox" disabled></label>
+<label class="option"><span>公开静态资源缓存<small>仅内存，跳过认证、Cookie 和签名链接。</small></span><input id="public_cache" type="checkbox" disabled></label>
+<label class="option"><span>下载线路学习<small>根据完整下载的吞吐选择后续线路。</small></span><input id="adaptive_routing" type="checkbox" disabled></label>
+<details id="advanced">
+<summary>候选线路与分段实验</summary>
+<label class="option"><span>补充三个 hosts 来源</span><input id="host_sources" type="checkbox" disabled></label>
+<label class="option"><span>内置区域 IP 兜底</span><input id="seed_routes" type="checkbox" disabled></label>
+<label class="option"><span>复用通过校验的 TLS 探测连接</span><input id="probe_reuse" type="checkbox" disabled></label>
+<label class="option"><span>主动分段试探（实验）<small>立即试探四路 256 KiB 分段，开启时暂停慢连接救援和提前并行。</small></span><input id="segmented_downloads" type="checkbox" disabled></label>
+<label class="option"><span>记住不利的分段试探<small>对同一线路和对象版本暂缓重试十分钟。</small></span><input id="range_memo" type="checkbox" disabled></label>
+<label class="option"><span>单流与分段首批竞速<small>比较首个 1 MiB，单流胜出就停止分段。</small></span><input id="adaptive_split" type="checkbox" disabled></label>
+<label class="option"><span>分段流水线（实验）<small>不必等待整批结束即可取后续分片。</small></span><input id="range_pipeline" type="checkbox" disabled></label>
+</details>
+<p id="download-hints" class="hint"></p>
+<div class="toolbar"><button id="clear">清空缓存</button><button id="reset">重新选路</button></div>
+</section><section><h2>最近事件</h2><div id="events" class="events muted">暂无事件</div></section></aside></div>
+<section><h2>运行与恢复</h2><p id="run-help">当前设备启用后，常见 GitHub 地址会被自动接入。关闭网页不影响加速；托盘可打开面板或停止。<code>Stop.cmd</code> 会恢复系统设置，异常残留可用 <code>Recover.cmd</code> 修复。</p><p>已有 HTTP 代理可以在 <code>config.json</code> 配置 <code>upstream</code> 后重新启用，默认无需代理。自带远程代理、独立证书库或固定 IP 的应用可能需要单独接入。</p><div class="toolbar"><button id="export">导出诊断</button><button id="stop" class="danger">停止加速并恢复设置</button><a href="/status">查看原始状态</a><a href="#licenses">开源许可与致谢</a></div></section>
 <section id="licenses"><details class="fold" id="licenses-panel"><summary><h2>开源许可与致谢</h2><span class="muted">MIT · 展开</span></summary><p>GitHubTurbo 以 <strong>MIT 许可证</strong>开源，Copyright (c) 2026 CandyTek。</p><details><summary>MIT 许可证全文</summary><pre>MIT License
 
 Copyright (c) 2026 CandyTek
@@ -27,17 +161,199 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.</pre></details>
 <h2 style="margin-top:22px">致谢</h2><div class="scroll"><table><thead><tr><th>项目</th><th>对本项目的帮助</th><th>许可</th></tr></thead><tbody>
-<tr><td><a href="https://github.com/zhidian-cmd/gitport-github" target="_blank" rel="noopener">GitPort</a></td><td>内置候选 IP 数据（仅保留地址事实，去除伪造 SNI、镜像等策略）；连接池、线路健康等设计参考</td><td>Apache-2.0，许可证与 NOTICE 见 <code>third-party/gitport</code></td></tr>
+<tr><td><a href="https://github.com/zhidian-cmd/gitport-github" target="_blank" rel="noopener">GitPort</a></td><td>内置候选 IP 数据（仅保留地址事实，去除伪造 SNI、镜像等策略）；连接池、慢分片接替与源码包竞速的设计参考</td><td>Apache-2.0，许可证与 NOTICE 见 <code>third-party/gitport</code></td></tr>
 <tr><td><a href="https://github.com/jianboy/github-host" target="_blank" rel="noopener">jianboy/github-host</a></td><td rowspan="3">运行时读取的公开 hosts 候选地址，仅缓存经校验的 GitHub 地址，不内置或再分发其内容</td><td>不再分发，未假定任何授权</td></tr>
 <tr><td><a href="https://github.com/521xueweihan/GitHub520" target="_blank" rel="noopener">GitHub520</a></td><td>不再分发，未假定任何授权</td></tr>
 <tr><td><a href="https://github.com/maxiaof/github-hosts" target="_blank" rel="noopener">maxiaof/github-hosts</a></td><td>MulanPSL-2.0，见 <code>third-party/host-sources</code></td></tr>
-<tr><td><a href="https://github.com/docmirror/dev-sidecar" target="_blank" rel="noopener">dev-sidecar</a></td><td>连接预热、IPv6 可达性检测、DNSPod 解析等思路（独立重新实现，未复制代码）</td><td>MPL-2.0</td></tr>
+<tr><td><a href="https://github.com/docmirror/dev-sidecar" target="_blank" rel="noopener">dev-sidecar</a></td><td>连接预热、传输策略竞速、IPv6 可达性检测、DNSPod 解析等思路（独立重新实现，未复制代码）</td><td>MPL-2.0</td></tr>
 <tr><td><a href="https://github.com/fastgh/fgit" target="_blank" rel="noopener">fgit</a></td><td>免配置执行单条 git 命令的思路（独立重新实现，未复制代码）</td><td>GPL-3.0</td></tr>
 </tbody></table></div>
 <p>DNS-over-HTTPS 解析由 Cloudflare、Google、阿里云与 DNSPod 的公共服务提供。</p>
-<p>本程序基于以下 Rust 开源组件构建（均为 MIT 或 MIT/Apache-2.0 双许可，rustls-pemfile 另可选 ISC）：</p><div class="deps"><code>tokio</code><code>hyper</code><code>hyper-util</code><code>http-body-util</code><code>reqwest</code><code>tokio-rustls</code><code>rustls-pemfile</code><code>native-tls</code><code>tokio-native-tls</code><code>rcgen</code><code>hickory-proto</code><code>serde</code><code>serde_json</code><code>time</code><code>bytes</code><code>futures-util</code><code>percent-encoding</code><code>windows-sys</code><code>libc</code></div><p class="muted">以上为直接依赖。包括间接依赖在内的完整清单（名称、版本、许可、仓库）见发行包中的 <code>dependencies.json</code>，各组件许可证原文见 <code>licenses/</code> 目录。Linux 版另静态链接 OpenSSL（Apache-2.0，经 <code>openssl-src</code>）与 musl libc（MIT）。感谢所有作者与维护者。</p></details></section>
+<p>本程序基于以下 Rust 开源组件构建（均为 MIT 或 MIT/Apache-2.0 双许可，rustls-pemfile 另可选 ISC）：</p><div class="deps"><code>tokio</code><code>hyper</code><code>hyper-util</code><code>http-body-util</code><code>reqwest</code><code>tokio-rustls</code><code>rustls-pemfile</code><code>native-tls</code><code>tokio-native-tls</code><code>rcgen</code><code>hickory-proto</code><code>serde</code><code>serde_json</code><code>time</code><code>bytes</code><code>futures-util</code><code>flate2</code><code>percent-encoding</code><code>windows-sys</code><code>libc</code></div><p class="muted">以上为直接依赖。包括间接依赖在内的完整清单（名称、版本、许可、仓库）见发行包中的 <code>dependencies.json</code>，各组件许可证原文见 <code>licenses/</code> 目录。Linux 版另静态链接 OpenSSL（Apache-2.0，经 <code>openssl-src</code>）与 musl libc（MIT）。感谢所有作者与维护者。</p></details></section>
 <footer><span id="updated"></span> · <a href="#licenses">开源许可与致谢</a> · MIT License</footer></main>
-<script>const get=id=>document.getElementById(id);let latest=null,previous=null,busy=false;const mib=n=>(n/1048576).toFixed(1)+' MiB';const cell=(row,value,cls)=>{const td=document.createElement('td');td.textContent=value;if(cls)td.className=cls;row.append(td)};const route=r=>r.kind==='proxy'?'可选代理':r.address+(r.kind==='directnosni'?' · 无 SNI':'');async function post(path){const res=await fetch(path,{method:'POST',headers:{'X-GitHub-Turbo-Request':'1'}});if(!res.ok)throw Error(await res.text());return res.json()}
-let linuxHelp=false;async function refresh(){try{const s=await(await fetch('/status',{cache:'no-store'})).json();latest=s;if(s.platform==='linux'&&!linuxHelp){linuxHelp=true;get('run-help').innerHTML='当前设备启用后，常见 GitHub 地址会被自动接入。关闭网页或退出终端都不影响加速。<code>sudo ./github-turbo disable</code> 会恢复系统设置，异常残留可用 <code>sudo ./github-turbo recover</code> 修复；意外重启后会在开机时自动恢复。'}get('health').textContent=s.transparent?'系统接入运行中':'显式代理模式';get('mode').textContent=s.upstream?'直连 + 代理':'自动直连';get('uptime').textContent='运行 '+Math.floor(s.uptime_seconds/60)+' 分钟';get('bytes').textContent=mib(s.downloaded_bytes);const now=Date.now();get('speed').textContent=previous?mib(Math.max(0,s.downloaded_bytes-previous.bytes)/((now-previous.time)/1000))+'/s · 实时采样':'等待采样';previous={bytes:s.downloaded_bytes,time:now};get('reuse').textContent=s.pool.reused;get('protocol').textContent='新建 '+s.pool.created+' · HTTP/2 '+s.pool.h2_created;get('hits').textContent=s.cache.hits;get('cache').textContent=s.cache.entries+' 项 · '+mib(s.cache.bytes)+' / '+mib(s.cache.limit_bytes);get('routes').replaceChildren();for(const r of s.routes){const tr=document.createElement('tr'),conns=s.pool.channels.filter(c=>c.host===r.host&&c.profile===r.profile&&!c.closed);cell(tr,r.host+(r.profile==='bulk'?' · 下载/Git':' · 网页'));cell(tr,route(r.route));cell(tr,conns.map(c=>c.protocol+' ('+c.active+')').join(', ')||'待建连');cell(tr,r.age_seconds+' 秒');get('routes').append(tr)}get('empty').hidden=s.routes.length>0;get('edges').replaceChildren();for(const e of s.health.edges.filter(e=>e.cooldown_seconds>0||e.successes>0).slice(-25)){const tr=document.createElement('tr');cell(tr,e.host);cell(tr,route(e.route));cell(tr,e.ewma_ms+' ms');cell(tr,e.cooldown_seconds?'冷却 '+e.cooldown_seconds+'s':'可用',e.cooldown_seconds?'warn':'ok');get('edges').append(tr)}get('events').replaceChildren();for(const e of [...s.health.events].reverse().slice(0,20)){const line=document.createElement('div');line.textContent=new Date(e.utc*1000).toLocaleTimeString()+' '+e.host+' '+e.event;get('events').append(line)}for(const id of ['http2','public_cache','segmented_downloads','seed_routes','probe_reuse','range_memo','adaptive_split','range_pipeline','host_sources','adaptive_routing'])if(!busy)get(id).checked=s.optimization[id];get('download-hints').textContent='复用 TLS 探测 '+(s.warm_tls?.reused||0)+' 次 · 避开重复分段试探 '+(s.range_memo?.avoided_trials||0)+' 次';const v6=s.ipv6||{};const v6text=v6.route===false?'本机无 IPv6，仅用 IPv4':v6.verdict==='working'?'IPv6 可用':v6.verdict==='broken'?'IPv6 不通，已暂停':'IPv6 检测中，先用 IPv4';get('updated').textContent='GitHubTurbo '+s.version+' · '+v6text+' · '+new Date().toLocaleTimeString()+' · 诊断不包含请求路径、Cookie 或 Token'}catch(e){get('health').textContent='服务已停止'}}
-for(const id of ['http2','public_cache','segmented_downloads','seed_routes','probe_reuse','range_memo','adaptive_split','range_pipeline','host_sources','adaptive_routing','flow_rescue','prewarm','git_race'])get(id).addEventListener('change',async()=>{busy=true;get(id).disabled=true;try{await post('/api/options?'+id+'='+(get(id).checked?'1':'0'));get('message').textContent='设置已保存并生效'}catch(e){get('message').textContent='保存失败：'+e.message}finally{busy=false;get(id).disabled=false;refresh()}});for(const[id,path]of[['clear','/api/cache/clear'],['reset','/api/reset'],['stop','/api/stop']])get(id).onclick=async()=>{get(id).disabled=true;try{await post(path);get('message').textContent=id==='stop'?'正在停止并恢复系统设置…':'操作完成';await refresh()}catch(e){get('message').textContent=e.message}finally{get(id).disabled=false}};get('export').onclick=()=>{if(!latest)return;const url=URL.createObjectURL(new Blob([JSON.stringify(latest,null,2)],{type:'application/json'}));const a=document.createElement('a');a.href=url;a.download='github-turbo-diagnostics.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)};for(const a of document.querySelectorAll('a[href="#licenses"]'))a.addEventListener('click',e=>{e.preventDefault();get('licenses-panel').open=true;get('licenses').scrollIntoView()});if(location.hash==='#licenses')history.replaceState(null,'',location.pathname+location.search);refresh();setInterval(refresh,3000);
+<script>
+const get = id => document.getElementById(id);
+const controls = [...document.querySelectorAll('input[type="checkbox"]')];
+const mib = bytes => (bytes / 1048576).toFixed(1) + ' MiB';
+const route = r => r.kind === 'proxy' ? '可选代理' : r.address + (r.kind === 'directnosni' ? ' · 无 SNI' : '');
+const eventNames = {
+  'git-backup-won': 'Git 备用连接胜出', 'archive-backup-won': '源码包备用连接胜出',
+  'verified-stream-recovery': '核对已传数据后切换连接',
+  'metadata-backup-won': '提交或 Release 列表备用连接胜出',
+  'route-cooldown': '线路冷却', 'read-only-retry': '重试只读请求', 'request-failed': '请求失败',
+  'flow-rescue': '开始慢连接救援', 'direct-split': '启用直连分段',
+  'single-stream-won-trial': '单流胜出', 'split-trial-slow-single-stream': '分段超时，继续单流'
+};
+let latest = null, previous = null, busy = false, generation = 0;
+function cell(row, value, cls) {
+  const td = document.createElement('td');
+  td.textContent = value;
+  if (cls) td.className = cls;
+  row.append(td);
+}
+function message(text, warn = false) {
+  get('message').textContent = text;
+  get('message').classList.toggle('warn', warn);
+}
+async function post(path) {
+  const res = await fetch(path, {method:'POST', headers:{'X-GitHub-Turbo-Request':'1'}});
+  if (!res.ok) throw new Error((await res.text()).trim() || 'HTTP ' + res.status);
+  return res.json();
+}
+function showOptions(s) {
+  const o = s.optimization;
+  const split = o.segmented_downloads;
+  const paused = new Set(split ? ['flow_rescue'] : ['range_memo','adaptive_split','range_pipeline']);
+  if (split || !o.flow_rescue) paused.add('download_boost');
+  for (const input of controls) {
+    input.checked = o[input.id] === true;
+    const inactive = paused.has(input.id) || (!s.transparent && input.getAttribute('role') === 'switch');
+    input.disabled = busy || inactive;
+    input.closest('.scenario')?.classList.toggle('enabled', input.checked && !inactive);
+  }
+  get('focus-hint').textContent = !s.transparent
+    ? '当前为显式代理模式，客户端 TLS 直接穿过隧道。需要系统接入才能识别和优化这些请求。'
+    : '这些选项默认关闭。按遇到的慢点开启，保存后对新请求生效。统计从引擎启动时开始累计。';
+  if (s.transparent && (s.mode === 'proxy' || Object.values(s.host_modes || {}).includes('proxy'))) {
+    get('focus-hint').textContent += ' 经上游代理转发的请求不会启用备用连接或分段救援。';
+  }
+  const throttled = [...new Set(s.health.edges.filter(e => e.throttled).map(e => e.host))];
+  if (throttled.length) get('focus-hint').textContent += ' ' + throttled.join('、') + ' 已限流，备用请求已暂停。';
+  get('boost-reason').textContent = split
+    ? '请先在“候选线路与分段实验”关闭主动分段试探。'
+    : !o.flow_rescue ? '请先在基础设置打开慢连接救援。' : '';
+  for (const [key, id] of [['git_race','git-stats'],['archive_race','archive-stats'],['repo_boost','repo-stats']]) {
+    const r = s[key] || {};
+    const counters = '符合条件 ' + (r.considered || 0) + ' · 额外请求 ' + (r.extra_requests || 0) + ' · 备用胜出 ' + (r.kept_other || 0);
+    get(id).textContent = counters
+      + (r.steady_skips ? ' · 稳定直用 ' + r.steady_skips : '')
+      + (r.late_attempts ? ' · 核对接手 ' + (r.late_wins || 0) + ' / ' + r.late_attempts : '')
+      + (r.mismatches ? ' · 回复不符 ' + r.mismatches : '')
+      + (r.last_decision_ms ? ' · 最近判定 ' + r.last_decision_ms + ' ms' : '')
+      + (r.discarded_prefix_bytes ? ' · 舍弃 ' + Math.ceil(r.discarded_prefix_bytes / 1024) + ' KiB' : '');
+  }
+  const rescue = s.rescue || {};
+  get('download-stats').textContent = '提前并行 ' + (rescue.early || 0) + ' · 救援完成 ' + (rescue.completed || 0) + ' / ' + (rescue.triggered || 0) + ' · 失败 ' + (rescue.failed || 0)
+      + (rescue.range_requests ? ' · 分段请求 ' + rescue.range_requests + ' · 贡献 ' + mib(rescue.range_bytes || 0) + ' · 换线 ' + (rescue.dropped || 0) : '');
+  get('download-hints').textContent = '复用 TLS 探测 ' + (s.warm_tls?.reused || 0) + ' 次 · 分片协助 ' + (rescue.helped || 0) + ' 次 · 避开分段试探 ' + (s.range_memo?.avoided_trials || 0) + ' 次';
+}
+function showRoutes(s) {
+  get('routes').replaceChildren();
+  for (const r of s.routes) {
+    const tr = document.createElement('tr');
+    const channels = s.pool.channels.filter(c => c.host === r.host && c.profile === r.profile && !c.closed);
+    cell(tr, r.host + (r.profile === 'bulk' ? ' · 下载/Git' : ' · 网页'));
+    cell(tr, route(r.route));
+    cell(tr, channels.map(c => c.protocol + ' (' + c.active + ')').join(', ') || '待建连');
+    cell(tr, r.age_seconds + ' 秒');
+    get('routes').append(tr);
+  }
+  get('empty').hidden = s.routes.length > 0;
+  get('edges').replaceChildren();
+  for (const e of s.health.edges.filter(e => e.cooldown_seconds > 0 || e.successes > 0).slice(-25)) {
+    const tr = document.createElement('tr');
+    cell(tr, e.host);
+    cell(tr, route(e.route));
+    cell(tr, e.ewma_ms + ' ms');
+    cell(tr, e.cooldown_seconds ? (e.throttled ? '限流 ' : '冷却 ') + e.cooldown_seconds + 's' : '可用', e.cooldown_seconds ? 'warn' : 'ok');
+    get('edges').append(tr);
+  }
+  get('events').replaceChildren();
+  for (const e of [...s.health.events].reverse().slice(0,20)) {
+    const line = document.createElement('div');
+    line.textContent = new Date(e.utc*1000).toLocaleTimeString() + ' ' + e.host + ' ' + (eventNames[e.event] || e.event);
+    get('events').append(line);
+  }
+  if (!s.health.events.length) get('events').textContent = '暂无事件';
+}
+async function refresh() {
+  if (busy) return;
+  const seq = ++generation;
+  try {
+    const res = await fetch('/status',{cache:'no-store'});
+    if (!res.ok) throw new Error('获取状态失败');
+    const s = await res.json();
+    if (seq !== generation || busy) return;
+    latest = s;
+    if (s.platform === 'linux') {
+      get('run-help').innerHTML = '关闭网页或终端后加速继续运行。使用 <code>sudo ./github-turbo disable</code> 停止并恢复设置，异常残留可用 <code>sudo ./github-turbo recover</code> 修复。';
+    }
+    get('health').textContent = s.transparent ? '系统接入运行中' : '显式代理模式';
+    get('mode').textContent = s.mode === 'proxy' ? '代理' : s.mode === 'direct' ? '直连' : s.upstream ? '直连 + 代理' : '自动直连';
+    get('uptime').textContent = '运行 ' + Math.floor(s.uptime_seconds/60) + ' 分钟';
+    get('bytes').textContent = mib(s.downloaded_bytes);
+    const now = Date.now();
+    get('speed').textContent = previous && now > previous.time
+      ? mib(Math.max(0, s.downloaded_bytes - previous.bytes) / ((now-previous.time)/1000)) + '/s · 实时采样'
+      : '等待采样';
+    previous = {bytes:s.downloaded_bytes, time:now};
+    get('reuse').textContent = s.pool.reused;
+    get('protocol').textContent = '新建 ' + s.pool.created + ' · HTTP/2 ' + s.pool.h2_created;
+    get('hits').textContent = s.cache.hits;
+    get('cache').textContent = s.cache.entries + ' 项 · ' + mib(s.cache.bytes) + ' / ' + mib(s.cache.limit_bytes);
+    showRoutes(s);
+    showOptions(s);
+    const v6 = s.ipv6 || {};
+    const v6text = v6.route === false ? '本机无 IPv6，仅用 IPv4' : v6.verdict === 'working' ? 'IPv6 可用' : v6.verdict === 'broken' ? 'IPv6 不通，已暂停' : 'IPv6 检测中，先用 IPv4';
+    get('updated').textContent = 'GitHubTurbo ' + s.version + ' · ' + v6text + ' · ' + new Date().toLocaleTimeString() + ' · 诊断不包含请求路径、Cookie 或 Token';
+  } catch {
+    if (seq !== generation) return;
+    get('health').textContent = '无法连接引擎';
+    for (const input of controls) input.disabled = true;
+  }
+}
+for (const input of controls) {
+  input.addEventListener('change', async () => {
+    if (busy) return;
+    busy = true;
+    ++generation;
+    for (const control of controls) control.disabled = true;
+    const value = input.checked;
+    message('正在保存…');
+    try {
+      await post('/api/options?' + input.id + '=' + (value ? '1' : '0'));
+      latest.optimization[input.id] = value;
+      message('设置已保存，对新请求生效');
+    } catch (e) {
+      message('保存失败，已还原开关。' + e.message, true);
+    } finally {
+      busy = false;
+      showOptions(latest);
+      refresh();
+    }
+  });
+}
+for (const [id,path] of [['clear','/api/cache/clear'],['reset','/api/reset'],['stop','/api/stop']]) {
+  get(id).onclick = async () => {
+    get(id).disabled = true;
+    try {
+      await post(path);
+      message(id === 'stop' ? '正在停止并恢复系统设置…' : '操作完成');
+      await refresh();
+    } catch (e) {
+      message(e.message,true);
+    } finally {
+      get(id).disabled = false;
+    }
+  };
+}
+get('export').onclick = () => {
+  if (!latest) return;
+  const url = URL.createObjectURL(new Blob([JSON.stringify(latest,null,2)],{type:'application/json'}));
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = 'github-turbo-diagnostics.json';
+  a.click();
+  setTimeout(()=>URL.revokeObjectURL(url),1000);
+};
+for (const a of document.querySelectorAll('a[href="#licenses"]')) {
+  a.addEventListener('click', e => {
+    e.preventDefault();
+    get('licenses-panel').open = true;
+    get('licenses').scrollIntoView();
+  });
+}
+if (location.hash === '#licenses') history.replaceState(null, '', location.pathname+location.search);
+refresh();
+setInterval(refresh,3000);
 </script></body></html>

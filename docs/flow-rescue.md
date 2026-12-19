@@ -1,5 +1,7 @@
 # Slow-Connection Rescue, DNS and Route Caching
 
+> Historical results for 0.6.0. For current thresholds, verified takeovers, open-ended resumes and measurements, see [the 0.7 testing guide](slow-transfers.md).
+
 These changes follow a diagnosis made on 2026-11-08: on the test network, download speed is decided per TCP connection rather than per IP address.
 
 ## Diagnosis

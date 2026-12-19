@@ -1,0 +1,106 @@
+apply plugin: 'com.android.application'
+
+def workspace = rootDir.parentFile
+def cargoVersion = (new File(workspace, 'Cargo.toml').text =~ /(?m)^version = "([^"]+)"/)[0][1]
+def archs = [
+    'arm64-v8a': ['aarch64-linux-android','aarch64-linux-android'],
+    'armeabi-v7a': ['armv7-linux-androideabi','armv7a-linux-androideabi'],
+    'x86_64': ['x86_64-linux-android','x86_64-linux-android']
+]
+def versionParts = cargoVersion =~ /^(\d+)\.(\d+)\.(\d+)(?:-beta\.(\d+))?$/
+if (!versionParts.matches()) throw new GradleException("Unknown package version: $cargoVersion")
+def releaseCode = versionParts[0][1].toInteger() * 1000000 +
+    versionParts[0][2].toInteger() * 10000 + versionParts[0][3].toInteger() * 100 +
+    (versionParts[0][4] == null ? 99 : versionParts[0][4].toInteger())
+def requested = (findProperty('turboAbis') ?: 'arm64-v8a').split(',') as Set
+if (requested.empty || !archs.keySet().containsAll(requested)) throw new GradleException("Unsupported ABI: $requested")
+def bundled = layout.buildDirectory.dir('generated/turbo')
+android {
+    namespace 'io.github.candytek.turbo'
+    compileSdk 35
+    ndkVersion '27.0.12077973'
+    defaultConfig {
+        applicationId 'io.github.candytek.turbo'
+        minSdk 29
+        targetSdk 35
+        versionCode releaseCode
+        versionName cargoVersion
+        testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
+        ndk { abiFilters.addAll(requested) }
+    }
+    buildTypes {
+        debug { applicationIdSuffix '.dev' }
+    }
+    sourceSets {
+        main.jniLibs.srcDirs = [bundled.get().dir('jni').asFile]
+        main.assets.srcDirs = [bundled.get().dir('assets').asFile]
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    packaging {
+        jniLibs {
+            useLegacyPackaging = false
+            // Cargo's release profile strips the library already. Preserve
+            // those exact bytes so the packaging check can verify each ABI.
+            keepDebugSymbols += ['**/libgithub_turbo.so']
+        }
+    }
+}
+
+def win = System.getProperty('os.name').toLowerCase().contains('windows')
+def host = win ? 'windows-x86_64' : System.getProperty('os.name')=='Mac OS X' ? 'darwin-x86_64' : 'linux-x86_64'
+def ndkBin = new File(android.sdkDirectory, "ndk/${android.ndkVersion}/toolchains/llvm/prebuilt/$host/bin")
+def targetRoot = new File(workspace,'target')
+def compileTasks = requested.collect { abi ->
+    def (triple,compilerTarget) = archs[abi]
+    def variable = triple.replace('-','_')
+    def key = variable.toUpperCase(Locale.ROOT)
+    def clang = new File(ndkBin, win ? 'clang.exe' : 'clang').absolutePath
+    def ar = new File(ndkBin, win ? 'llvm-ar.exe' : 'llvm-ar').absolutePath
+    tasks.register("rust_$variable", Exec) {
+        workingDir workspace
+        inputs.files(fileTree(new File(workspace, 'src')),fileTree(new File(workspace,'assets')),fileTree(new File(workspace,'.cargo')),
+            new File(workspace,'Cargo.toml'),new File(workspace,'Cargo.lock'))
+        inputs.property 'ndk',android.ndkVersion
+        inputs.property 'rustc',providers.exec {
+            workingDir workspace
+            commandLine 'rustc','-vV'
+        }.standardOutput.asText
+        outputs.file new File(targetRoot,"$triple/release/libgithub_turbo.so")
+        environment "CC_$variable",clang
+        environment "AR_$variable",ar
+        environment "CFLAGS_$variable","--target=${compilerTarget}29"
+        environment "CARGO_TARGET_${key}_LINKER",clang
+        environment "CARGO_TARGET_${key}_RUSTFLAGS","-C link-arg=--target=${compilerTarget}29 -C link-arg=-Wl,-z,max-page-size=16384"
+        environment 'CARGO_TARGET_DIR',targetRoot.absolutePath
+        if (gradle.startParameter.offline) environment 'CARGO_NET_OFFLINE','true'
+        commandLine 'cargo','rustc','--lib','--crate-type','cdylib','--target',triple,'--locked','--release'
+    }
+}
+def nativePackage = tasks.register('packageRust', Sync) {
+    dependsOn compileTasks
+    into bundled.get().dir('jni')
+    requested.each { abi ->
+        from(new File(targetRoot,"${archs[abi][0]}/release/libgithub_turbo.so")) { into abi }
+    }
+}
+def notices = tasks.register('rustNotices', Exec) {
+    workingDir workspace
+    def dest = bundled.get().dir('assets').asFile
+    inputs.files(new File(workspace,'Cargo.lock'),new File(workspace,'Cargo.toml'),new File(workspace,'LICENSE'),
+        new File(rootDir,'notices.py'), fileTree(new File(workspace,'assets/crate-licenses')),fileTree(new File(workspace,'third-party')))
+    inputs.property('abis',requested.join(','))
+    outputs.dir dest
+    dependsOn compileTasks
+    if (gradle.startParameter.offline) environment 'CARGO_NET_OFFLINE','true'
+    commandLine([win ? 'python' : 'python3', 'android/notices.py', dest.absolutePath] + requested.collect { archs[it][0] })
+}
+tasks.named('preBuild').configure { dependsOn nativePackage, notices }
+
+dependencies {
+    testImplementation 'junit:junit:4.13.2'
+    androidTestImplementation 'androidx.test:runner:1.7.0'
+    androidTestImplementation 'androidx.test.ext:junit:1.3.0'
+}

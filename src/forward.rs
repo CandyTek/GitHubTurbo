@@ -1,11 +1,7 @@
 use super::*;
 use bytes::{Bytes, BytesMut};
 use http_body_util::{combinators::UnsyncBoxBody, BodyExt, Full};
-use hyper::{
-    body::{Body, Incoming},
-    service::service_fn,
-    Method, Request, Response, StatusCode,
-};
+use hyper::{body::Body, service::service_fn, Method, Request, Response, StatusCode};
 use hyper_util::rt::TokioIo;
 pub(crate) type HttpBody = UnsyncBoxBody<Bytes, Box<dyn std::error::Error + Send + Sync>>;
 struct CacheWrite {
@@ -25,6 +21,7 @@ struct CountedBody {
 struct Transfer {
     host: String,
     route: Route,
+    replay: Option<Box<race::Replay>>,
     start: Instant,
     bytes: u64,
     // Only complete 200 responses say anything about a route. Every transfer
@@ -61,7 +58,7 @@ impl CountedBody {
 }
 impl Drop for CountedBody {
     fn drop(&mut self) {
-        if self.inner.is_end_stream() {
+        if self.is_end_stream() {
             self.finish_transfer(true);
             if let Some(write) = self.cache.take() {
                 self.state.content_cache.put(
@@ -86,7 +83,26 @@ impl Body for CountedBody {
         cx: &mut std::task::Context<'_>,
     ) -> std::task::Poll<Option<std::result::Result<hyper::body::Frame<Bytes>, Self::Error>>> {
         use std::task::Poll;
-        match std::pin::Pin::new(&mut self.inner).poll_frame(cx) {
+        let this = self.as_mut().get_mut();
+        let next = if let (Some(t), Some(lease)) = (&mut this.observation, &mut this.lease) {
+            if let Some(replay) = &mut t.replay {
+                let next = replay.poll(cx, &this.state, &t.host, &mut this.inner, lease);
+                if replay.finished() {
+                    if replay.switched() {
+                        // Neither route carried the entire observed duration.
+                        t.route = lease.route().clone();
+                        t.learn = false;
+                    }
+                    t.replay = None;
+                }
+                next
+            } else {
+                std::pin::Pin::new(&mut this.inner).poll_frame(cx)
+            }
+        } else {
+            std::pin::Pin::new(&mut this.inner).poll_frame(cx)
+        };
+        match next {
             Poll::Ready(Some(Ok(frame))) => {
                 if let Some(data) = frame.data_ref() {
                     let counter = if self.upload {
@@ -134,6 +150,11 @@ impl Body for CountedBody {
     }
     fn is_end_stream(&self) -> bool {
         self.inner.is_end_stream()
+            && !self
+                .observation
+                .as_ref()
+                .and_then(|transfer| transfer.replay.as_ref())
+                .is_some_and(|replay| replay.recovering_error())
     }
     fn size_hint(&self) -> hyper::body::SizeHint {
         self.inner.size_hint()
@@ -227,11 +248,15 @@ pub async fn serve(
     }
     Ok(())
 }
-async fn forward(
-    mut request: Request<Incoming>,
+pub(crate) async fn forward<B>(
+    mut request: Request<B>,
     state: &Arc<State>,
     host: &str,
-) -> Result<Response<HttpBody>> {
+) -> Result<Response<HttpBody>>
+where
+    B: Body<Data = Bytes> + Send + 'static,
+    B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+{
     let authority = request
         .uri()
         .authority()
@@ -306,8 +331,17 @@ async fn forward(
     request.headers_mut().insert("host", host.parse()?);
     *request.uri_mut() = uri.clone();
     let headers = request.headers().clone();
+    let app_download = request.extensions().get::<rescue::AppDownload>().is_some();
     let (parts, body) = request.into_parts();
-    let body = if race::eligible(state, host, &method, uri.path(), &headers) {
+    let mut plan = if replayable && method == Method::GET {
+        race::Plan::read(state, host, &uri, &headers)
+    } else {
+        None
+    };
+    let body = if !is_upgrade
+        && uri.query().is_none()
+        && race::eligible(state, host, &method, uri.path(), &headers)
+    {
         let bytes = http_body_util::Limited::new(body, race::MAX_REQUEST as usize)
             .collect()
             .await?
@@ -316,60 +350,12 @@ async fn forward(
             .counters
             .uploaded
             .fetch_add(bytes.len() as u64, Ordering::Relaxed);
-        match race::upload_pack(state, host, &uri, &headers, bytes.clone()).await {
-            race::Outcome::Kept {
-                mut response,
-                lease,
-            } => {
-                strip_hop(response.headers_mut(), false);
-                response
-                    .headers_mut()
-                    .insert("x-github-turbo-upstream", lease.protocol().parse()?);
-                response
-                    .headers_mut()
-                    .insert("x-github-turbo-race", "kept".parse()?);
-                let transfer = Transfer {
-                    host: host.into(),
-                    route: lease.route().clone(),
-                    start: Instant::now(),
-                    bytes: 0,
-                    learn: state.optimization().adaptive_routing,
-                };
-                return Ok(response.map(|body| {
-                    CountedBody {
-                        inner: body,
-                        state: state.clone(),
-                        upload: false,
-                        lease: Some(lease),
-                        cache: None,
-                        observation: Some(transfer),
-                    }
-                    .boxed_unsync()
-                }));
-            }
-            race::Outcome::Refused {
-                mut response,
-                lease,
-            } => {
-                strip_hop(response.headers_mut(), false);
-                return Ok(response.map(|body| {
-                    CountedBody {
-                        inner: body.map_err(Into::into).boxed_unsync(),
-                        state: state.clone(),
-                        upload: false,
-                        lease: Some(lease),
-                        cache: None,
-                        observation: None,
-                    }
-                    .boxed_unsync()
-                }));
-            }
-            // Every raced connection failed: one ordinary attempt with the
-            // buffered body, over whatever route is now judged best.
-            race::Outcome::NotStarted | race::Outcome::Failed => Full::new(bytes)
-                .map_err(|never| match never {})
-                .boxed_unsync(),
+        if race::object_request(&headers, &bytes) {
+            plan = Some(race::Plan::Git(bytes.clone()));
         }
+        Full::new(bytes)
+            .map_err(|never| match never {})
+            .boxed_unsync()
     } else if no_body {
         empty()
     } else {
@@ -383,7 +369,14 @@ async fn forward(
         }
         .boxed_unsync()
     };
-    let mut first = Some(Request::from_parts(parts, body));
+    let mut first = Request::from_parts(parts, body);
+    // The opt-in comparison already owns the read retry budget. Don't stack
+    // the general four-route retry loop on top of it after a series of 5xx.
+    let retry_reads = replayable && plan.is_none();
+    if let Some(plan) = plan {
+        first.extensions_mut().insert(plan);
+    }
+    let mut first = Some(first);
     let mut routes = Vec::new();
     let mut last = String::new();
     let mut api_tried = false;
@@ -422,34 +415,37 @@ async fn forward(
             .send(state, host, outgoing, route.as_ref(), budget)
             .await
         {
-            Ok(exchange) => {
-                let mut response = exchange
-                    .response
-                    .map(|body| body.map_err(Into::into).boxed_unsync());
-                let lease = exchange.lease;
+            Ok(mut exchange) => {
+                let replay = exchange.replay.take();
+                let (mut response, lease, received_at) = exchange.into_http();
                 let actual = lease.route().clone();
                 let status = response.status();
                 let misdirected = status == StatusCode::MISDIRECTED_REQUEST
                     || routing::wrong_edge(host, status.as_u16(), response.headers());
                 if misdirected {
                     state.health.fail(host, &actual, health::Failure::Rejected);
-                } else if status == StatusCode::TOO_MANY_REQUESTS {
-                    state.health.fail(host, &actual, health::Failure::Throttled);
                 } else if status.is_server_error() {
                     state.health.fail(host, &actual, health::Failure::Server);
-                } else {
-                    state
-                        .health
-                        .success(host, &actual, start.elapsed().as_secs_f64() * 1000.);
+                } else if !routing::rate_limited(status.as_u16(), response.headers()) {
+                    state.health.success(
+                        host,
+                        &actual,
+                        received_at.saturating_duration_since(start).as_secs_f64() * 1000.,
+                    );
                     let traffic = Traffic::classify(host, uri.path());
                     if traffic == Traffic::Latency {
                         state.cache_route_for(host, traffic, actual.clone()).await;
                     }
                 }
-                if (status.is_server_error() || misdirected) && replayable {
+                if (status.is_server_error() || misdirected)
+                    && retry_reads
+                    && !state.health.throttled(host)
+                {
                     if host == "github.com"
                         && !api_tried
                         && method == Method::GET
+                        && state.optimization().release_api_fallback
+                        && !state.health.throttled("api.github.com")
                         && !content_cache::sensitive(&uri, &headers)
                     {
                         api_tried = true;
@@ -484,18 +480,18 @@ async fn forward(
                             }
                         });
                         let (parts, body) = response.into_parts();
-                        return Ok(Response::from_parts(
-                            parts,
-                            body.map_err(Into::into).boxed_unsync(),
-                        ));
+                        return Ok(Response::from_parts(parts, body));
                     }
                 }
                 strip_hop(response.headers_mut(), false);
-                if state.optimization().segmented_downloads
+                let options = state.optimization();
+                if options.segmented_downloads
+                    && replayable
                     && !matches!(actual, Route::Proxy)
                     && method == Method::GET
                     && status == StatusCode::OK
                     && segmented::eligible(host, response.headers(), &headers).is_some()
+                    && !state.health.throttled(host)
                 {
                     // Keep the original response until the first Range batch proves useful.
                     // Falling back must not restart an already working single stream.
@@ -517,13 +513,21 @@ async fn forward(
                         .headers_mut()
                         .insert("x-github-turbo-split", "fallback".parse()?);
                 }
-                let rescue = if !state.optimization().segmented_downloads
-                    && state.optimization().flow_rescue
+                let boost = options.download_boost && segmented::release_host(host);
+                let rescue = if !options.segmented_downloads
+                    && options.flow_rescue
+                    && replayable
                     && !matches!(actual, Route::Proxy)
                     && method == Method::GET
-                    && status == StatusCode::OK
                 {
-                    segmented::eligible(host, response.headers(), &headers)
+                    match status {
+                        StatusCode::OK => segmented::eligible(host, response.headers(), &headers)
+                            .map(|(total, tag)| (0, total, tag)),
+                        StatusCode::PARTIAL_CONTENT if boost => {
+                            segmented::resumed(response.headers(), &headers)
+                        }
+                        _ => None,
+                    }
                 } else {
                     None
                 };
@@ -554,15 +558,18 @@ async fn forward(
                 response
                     .headers_mut()
                     .insert("x-github-turbo-cache", "miss".parse()?);
-                if let Some((total, etag)) = rescue {
+                if let Some((offset, total, etag)) = rescue {
                     let download = rescue::Download {
                         state: state.clone(),
                         host: host.into(),
                         uri: uri.clone(),
                         headers: headers.clone(),
                         etag,
+                        offset,
                         total,
                         route: actual.clone(),
+                        boost,
+                        app_download,
                     };
                     return Ok(response.map(|body| {
                         CountedBody {
@@ -590,7 +597,8 @@ async fn forward(
                             Some(Transfer {
                                 host: host.into(),
                                 route: actual.clone(),
-                                start: Instant::now(),
+                                replay,
+                                start: received_at,
                                 bytes: 0,
                                 learn: state.optimization().adaptive_routing
                                     && status == StatusCode::OK,
@@ -609,12 +617,12 @@ async fn forward(
                     .lock()
                     .await
                     .remove(&Traffic::classify(host, uri.path()).key(host));
-                if attempt == 0 && replayable {
+                if attempt == 0 && retry_reads && !state.health.throttled(host) {
                     routes = state
                         .alternatives(host, None, Traffic::classify(host, uri.path()))
                         .await;
                 }
-                if !replayable {
+                if !retry_reads {
                     break;
                 }
             }
@@ -719,6 +727,11 @@ async fn release_api_fallback(
             .get(&name)
             .ok_or_else(|| err("public Release asset not found"))?;
 
+        // The metadata response may have used the last API request. The
+        // lookup also gives another transfer time to observe a limit.
+        if state.health.throttled("api.github.com") || !state.optimization().release_api_fallback {
+            return Err(err("Release API fallback paused"));
+        }
         let mut request = Request::builder()
             .uri(format!("/repos/{owner}/{repo}/releases/assets/{id}"))
             .header("Host", "api.github.com")
@@ -828,7 +841,7 @@ mod tests {
                     let Ok(stream) = accept.accept(socket).await else {
                         return;
                     };
-                    let service = service_fn(move |request: Request<Incoming>| {
+                    let service = service_fn(move |request: Request<hyper::body::Incoming>| {
                         let count = count.clone();
                         async move {
                             count.fetch_add(1, Ordering::Relaxed);

@@ -1,5 +1,8 @@
 //! Briefly retain already-verified probe TLS streams for the actual upstream request.
 use super::*;
+#[cfg(target_os = "android")]
+type Stream = tokio_rustls::client::TlsStream<TcpStream>;
+#[cfg(not(target_os = "android"))]
 type Stream = tokio_native_tls::TlsStream<TcpStream>;
 type Key = (String, Route, bool);
 #[derive(Default)]

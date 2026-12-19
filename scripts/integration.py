@@ -48,6 +48,7 @@ def main():
         config = json.loads((ROOT / "config.json").read_text())
         config.update(mode="proxy", host_modes={}, listen="127.0.0.1:%d" % port, upstream="127.0.0.1:%d" % upstream.server_address[1])
         config["transparent"]["enabled"] = False
+        config["optimization"].update(host_sources=False, prewarm=False, release_api_fallback=False)
         config_path = pathlib.Path(folder) / "config.json"
         config_path.write_text(json.dumps(config))
         process = subprocess.Popen([str(ROOT / "dist/github-turbo.exe"), "serve", str(config_path)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

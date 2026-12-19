@@ -12,3 +12,15 @@
 __pycache__/
 
 /.packages
+/android/.gradle/
+/android/.idea/
+/android/**/build/
+/android/build/
+/android/local.properties
+/android/**/*.jks
+/android/**/*.keystore
+/android/**/*.p12
+/android/**/*.dpapi
+/android/key.properties
+/android/captures/
+*.iml

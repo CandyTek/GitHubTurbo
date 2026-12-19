@@ -60,6 +60,7 @@ fn enabled(state: &State) -> bool {
 pub fn start(state: &Arc<State>) {
     launch(state, HOSTS);
 }
+#[cfg(not(target_os = "android"))]
 pub fn keep_hot(state: &Arc<State>) {
     launch(state, &state.prewarm.in_use());
 }

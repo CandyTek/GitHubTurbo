@@ -21,14 +21,47 @@ pub async fn status(state: &State) -> serde_json::Value {
     let entries:Vec<_>=routes.iter().map(|(host,cached)|serde_json::json!({"host":host.strip_prefix("bulk:").unwrap_or(host),"profile":if host.starts_with("bulk:"){"bulk"}else{"latency"},"route":cached.route,"age_seconds":cached.at.elapsed().as_secs()})).collect();
     drop(routes);
     let c = &state.counters;
-    serde_json::json!({"name":"GitHubTurbo","version":env!("CARGO_PKG_VERSION"),"pid":std::process::id(),"platform":std::env::consts::OS,"transparent":state.config.transparent.enabled,"listen":state.config.listen,"upstream":state.config.upstream,"mode":state.config.mode,"host_modes":state.config.host_modes,"optimization":state.optimization(),"uptime_seconds":state.started.elapsed().as_secs(),"accepted":c.accepted.load(Ordering::Relaxed),"completed":c.completed.load(Ordering::Relaxed),"failures":c.failures.load(Ordering::Relaxed),"uploaded_bytes":c.uploaded.load(Ordering::Relaxed),"downloaded_bytes":c.downloaded.load(Ordering::Relaxed),"routes":entries,"pool":state.pool.snapshot().await,"health":state.health.snapshot(),"cache":state.content_cache.snapshot(),"range_memo":state.download_memo.snapshot(),"warm_tls":state.warm.snapshot().await,"split_active":2-state.split_slots.available_permits(),"host_sources":state.sources.snapshot(),"transfer_history":state.performance.snapshot(),"rescue":state.rescue.snapshot(),"prewarm":state.prewarm.snapshot(),"git_race":state.race.snapshot(),"ipv6":state.resolver.ipv6.snapshot()})
+    serde_json::json!({
+        "name": "GitHubTurbo",
+        "version": env!("CARGO_PKG_VERSION"),
+        "pid": std::process::id(),
+        "platform": std::env::consts::OS,
+        "transparent": state.config.transparent.enabled,
+        "listen": state.config.listen,
+        "upstream": state.config.upstream,
+        "mode": state.config.mode,
+        "host_modes": state.config.host_modes,
+        "optimization": state.optimization(),
+        "uptime_seconds": state.started.elapsed().as_secs(),
+        "accepted": c.accepted.load(Ordering::Relaxed),
+        "completed": c.completed.load(Ordering::Relaxed),
+        "failures": c.failures.load(Ordering::Relaxed),
+        "uploaded_bytes": c.uploaded.load(Ordering::Relaxed),
+        "downloaded_bytes": c.downloaded.load(Ordering::Relaxed),
+        "routes": entries,
+        "pool": state.pool.snapshot().await,
+        "health": state.health.snapshot(),
+        "cache": state.content_cache.snapshot(),
+        "range_memo": state.download_memo.snapshot(),
+        "warm_tls": state.warm.snapshot().await,
+        "split_active": 2-state.split_slots.available_permits(),
+        "host_sources": state.sources.snapshot(),
+        "transfer_history": state.performance.snapshot(),
+        "rescue": state.rescue.snapshot(),
+        "prewarm": state.prewarm.snapshot(),
+        "git_race": state.race.snapshot(),
+        "archive_race": state.archive_race.snapshot(),
+        "repo_boost": state.repo_boost.snapshot(),
+        "ipv6": state.resolver.ipv6.snapshot(),
+    })
 }
 pub async fn write(path: &str, stream: &mut TcpStream, state: &Arc<State>) -> Result<()> {
     let (path, query) = path.split_once('?').unwrap_or((path, ""));
     match path {
         "/api/options" => {
             let _write = state.option_update.lock().await;
-            let mut next = state.optimization();
+            let previous = state.optimization();
+            let mut next = previous.clone();
             for field in query.split('&').filter(|s| !s.is_empty()) {
                 let Some((key, value)) = field.split_once('=') else {
                     return respond(stream, "400 Bad Request", "text/plain", "Invalid option\n")
@@ -59,8 +92,12 @@ pub async fn write(path: &str, stream: &mut TcpStream, state: &Arc<State>) -> Re
                     "host_sources" => next.host_sources = value,
                     "adaptive_routing" => next.adaptive_routing = value,
                     "flow_rescue" => next.flow_rescue = value,
+                    "release_api_fallback" => next.release_api_fallback = value,
                     "prewarm" => next.prewarm = value,
                     "git_race" => next.git_race = value,
+                    "archive_race" => next.archive_race = value,
+                    "repo_boost" => next.repo_boost = value,
+                    "download_boost" => next.download_boost = value,
                     _ => {
                         return respond(stream, "400 Bad Request", "text/plain", "Unknown option\n")
                             .await
@@ -84,10 +121,26 @@ pub async fn write(path: &str, stream: &mut TcpStream, state: &Arc<State>) -> Re
                 })
                 .await??;
             }
+            // Switching a slow-transfer policy must not discard the verified
+            // web or Git connection the next request is about to use.
+            let reselect = next.http2 != previous.http2
+                || next.probe_reuse != previous.probe_reuse
+                || next.seed_routes != previous.seed_routes
+                || next.host_sources != previous.host_sources
+                || next.adaptive_routing != previous.adaptive_routing;
+            let prewarm = next.prewarm;
             *state.options.write().unwrap() = next;
-            state.routes.lock().await.clear();
-            state.pool.clear().await;
-            state.warm.clear().await;
+            if reselect || !prewarm {
+                state.prewarm.clear();
+            }
+            if reselect {
+                state.routes.lock().await.clear();
+                state.pool.clear().await;
+                state.warm.clear().await;
+            }
+            if prewarm && (reselect || !previous.prewarm) {
+                prewarm::start(state);
+            }
             respond(stream, "200 OK", "application/json", "{\"ok\":true}").await
         }
         "/api/reset" => {

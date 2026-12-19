@@ -1,9 +1,13 @@
 use super::*;
+#[cfg(not(target_os = "android"))]
 use hickory_proto::{
     op::{Message, MessageType, ResponseCode},
     rr::{rdata::A, RData, Record, RecordType},
 };
-use std::{net::Ipv4Addr, path::PathBuf};
+#[cfg(not(target_os = "android"))]
+use std::net::Ipv4Addr;
+use std::path::PathBuf;
+#[cfg(not(target_os = "android"))]
 use tokio::net::UdpSocket;
 use tokio_rustls::{rustls, TlsAcceptor};
 
@@ -160,6 +164,7 @@ pub(crate) async fn bridge(
     target(&format!("{host}:443"))?;
     crate::forward::serve(client, state, host).await
 }
+#[cfg(not(target_os = "android"))]
 pub fn dns_reply(packet: &[u8]) -> Result<Vec<u8>> {
     let query = Message::from_vec(packet)?;
     let mut reply = Message::new();
@@ -194,6 +199,7 @@ pub fn dns_reply(packet: &[u8]) -> Result<Vec<u8>> {
     }
     Ok(reply.to_vec()?)
 }
+#[cfg(not(target_os = "android"))]
 async fn dns_udp(socket: UdpSocket) -> Result<()> {
     let mut buffer = [0u8; 4096];
     loop {
@@ -203,6 +209,7 @@ async fn dns_udp(socket: UdpSocket) -> Result<()> {
         }
     }
 }
+#[cfg(not(target_os = "android"))]
 async fn dns_tcp(mut stream: TcpStream) -> Result<()> {
     timeout(Duration::from_secs(5), async {
         for _ in 0..16 {
@@ -220,6 +227,7 @@ async fn dns_tcp(mut stream: TcpStream) -> Result<()> {
     })
     .await?
 }
+#[cfg(not(target_os = "android"))]
 async fn http_redirect(mut stream: TcpStream) -> Result<()> {
     let header = timeout(Duration::from_secs(5), read_header(&mut stream)).await??;
     let text = std::str::from_utf8(&header)?;
@@ -245,6 +253,7 @@ async fn http_redirect(mut stream: TcpStream) -> Result<()> {
     stream.write_all(format!("HTTP/1.1 308 Permanent Redirect\r\nLocation: https://{host}{path}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").as_bytes()).await?;
     Ok(())
 }
+#[cfg(not(target_os = "android"))]
 pub async fn ssh_stdio(state: Arc<State>) -> Result<()> {
     let mut remote = None;
     if let Ok(addresses) = state.addresses("ssh.github.com").await {
@@ -276,6 +285,7 @@ pub async fn ssh_stdio(state: Arc<State>) -> Result<()> {
     tokio::select! {result=upload=>{result?;}, result=download=>{result?;}}
     Ok(())
 }
+#[cfg(not(target_os = "android"))]
 pub struct Listeners {
     https: TcpListener,
     /// Plain HTTP and DNS are optional: on Linux a web server or a local resolver
@@ -286,6 +296,7 @@ pub struct Listeners {
     accept: TlsAcceptor,
 }
 /// Binds an optional listener, leaving it off when another program owns the port.
+#[cfg(not(target_os = "android"))]
 fn optional<T>(name: &str, result: io::Result<T>) -> Result<Option<T>> {
     match result {
         Ok(value) => Ok(Some(value)),
@@ -296,12 +307,14 @@ fn optional<T>(name: &str, result: io::Result<T>) -> Result<Option<T>> {
         Err(e) => Err(e.into()),
     }
 }
+#[cfg(not(target_os = "android"))]
 async fn accept_optional(listener: Option<&TcpListener>) -> io::Result<(TcpStream, SocketAddr)> {
     match listener {
         Some(listener) => listener.accept().await,
         None => std::future::pending().await,
     }
 }
+#[cfg(not(target_os = "android"))]
 impl Listeners {
     pub async fn bind(config: &Config) -> Result<Self> {
         let accept = acceptor(config)?;

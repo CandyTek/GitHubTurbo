@@ -48,6 +48,44 @@
     "suite": "browse"
   },
   {
+    "id": "repo-files",
+    "name": "文件列表的提交消息",
+    "kind": "http",
+    "url": "https://github.com/cli/cli/tree-commit-info/trunk",
+    "status": 200,
+    "validator": "tree_commits",
+    "suite": "browse"
+  },
+  {
+    "id": "repo-commit",
+    "name": "仓库最新提交",
+    "kind": "http",
+    "url": "https://github.com/cli/cli/latest-commit/trunk",
+    "status": 200,
+    "validator": "latest_commit",
+    "suite": "browse"
+  },
+  {
+    "id": "repo-release",
+    "name": "Release 附件列表",
+    "kind": "http",
+    "url": "https://github.com/cli/cli/releases/expanded_assets/v2.103.3",
+    "status": 200,
+    "validator": "release_assets",
+    "suite": "browse"
+  },
+  {
+    "id": "source-zip",
+    "name": "codeload 源码 ZIP（curl 固定提交）",
+    "kind": "http",
+    "url": "https://codeload.github.com/curl/curl/zip/1c3149881769e7bd79b072e48374e4c2b3678b2f",
+    "status": 200,
+    "bytes": 6240620,
+    "sha256": "fc51d6b4ad177c505a51486bcaf074f6cda19ec966df55629acc30eaa178c83d",
+    "digest_source": "local_tls_verified_reference_not_publisher_digest",
+    "suite": "download"
+  },
+  {
     "id": "git-clone",
     "name": "Git HTTPS 浅克隆及 fetch",
     "kind": "git",

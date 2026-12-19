@@ -3,11 +3,16 @@ use bytes::{Bytes, BytesMut};
 use http_body_util::{BodyExt, Full};
 use hyper::{body::Incoming, service::service_fn, Request, Response};
 use hyper_util::rt::{TokioExecutor, TokioIo};
+mod git_clone;
+mod slow_paths;
 type TestBody =
     http_body_util::combinators::UnsyncBoxBody<Bytes, Box<dyn std::error::Error + Send + Sync>>;
 // 16 KiB per 100 ms is well under the rescue threshold. After `slow_for` the rest
 // arrives at once, so a test that relies on rescue never waits for this to finish.
 fn throttled(content: Bytes, slow_for: Duration) -> TestBody {
+    paced(content, slow_for, 16 * 1024)
+}
+fn paced(content: Bytes, slow_for: Duration, burst: usize) -> TestBody {
     let began = Instant::now();
     http_body_util::StreamBody::new(futures_util::stream::unfold(
         (content, began),
@@ -17,7 +22,7 @@ fn throttled(content: Bytes, slow_for: Duration) -> TestBody {
             }
             let chunk = if began.elapsed() < slow_for {
                 tokio::time::sleep(Duration::from_millis(100)).await;
-                rest.split_to(rest.len().min(16 * 1024))
+                rest.split_to(rest.len().min(burst))
             } else {
                 rest.split_to(rest.len())
             };
@@ -35,6 +40,8 @@ fn entity(content_length: usize) -> hyper::http::response::Builder {
         .header("etag", "\"entity1\"")
         .header("content-length", content_length)
 }
+const RELEASE: &str = "release-assets.githubusercontent.com";
+static NEXT_FIXTURE: AtomicU64 = AtomicU64::new(0);
 struct Fixture {
     state: Arc<State>,
     addr: SocketAddr,
@@ -66,7 +73,9 @@ impl Drop for Fixture {
 impl Fixture {
     async fn new() -> Result<Self> {
         let dir = std::env::temp_dir().join(format!(
-            "turbo-transport-{}",
+            "turbo-transport-{}-{}-{}",
+            std::process::id(),
+            NEXT_FIXTURE.fetch_add(1, Ordering::Relaxed),
             time::OffsetDateTime::now_utc().unix_timestamp_nanos()
         ));
         let mut config: Config = serde_json::from_str(include_str!("../config.json"))?;
@@ -75,9 +84,8 @@ impl Fixture {
         config.optimization.seed_routes = false;
         config.optimization.segmented_downloads = true;
         config.optimization.adaptive_split = false;
-        config
-            .ip_overrides
-            .insert("raw.githubusercontent.com".into(), vec!["1.1.1.1".parse()?]);
+        config.optimization.host_sources = false;
+        config.optimization.prewarm = false;
         transparent::init_ca(&config.transparent, config.listen)?;
         let root = native_tls::Certificate::from_pem(&std::fs::read(dir.join("ca.pem"))?)?;
         let tls: TlsConnector = native_tls::TlsConnector::builder()
@@ -86,6 +94,21 @@ impl Fixture {
             .build()?
             .into();
         let mut state = State::new(config)?;
+        // No public DNS or alternate endpoints in these tests. Empty
+        // overrides are test-only and rejected by real config validation.
+        for host in [
+            "github.com",
+            "api.github.com",
+            "codeload.github.com",
+            "raw.githubusercontent.com",
+            RELEASE,
+        ] {
+            Arc::get_mut(&mut state)
+                .unwrap()
+                .config
+                .ip_overrides
+                .insert(host.into(), Vec::new());
+        }
         Arc::get_mut(&mut state).unwrap().tls_http = tls.clone();
         Arc::get_mut(&mut state).unwrap().tls = native_tls::TlsConnector::builder()
             .add_root_certificate(native_tls::Certificate::from_pem(&std::fs::read(
@@ -103,6 +126,9 @@ impl Fixture {
                 "raw.githubusercontent.com",
                 Route::Direct(backend.local_addr()?),
             )
+            .await;
+        state
+            .cache_route_for(RELEASE, Traffic::Bulk, Route::Direct(backend.local_addr()?))
             .await;
         let requests = Arc::new(AtomicU64::new(0));
         let connections = Arc::new(AtomicU64::new(0));
@@ -136,7 +162,7 @@ impl Fixture {
                         let overlap = overlap.clone();
                         let slow_active = slow_active.clone();
                         async move {
-                            count.fetch_add(1, Ordering::Relaxed);
+                            let ordinal = count.fetch_add(1, Ordering::Relaxed);
                             if request.uri().path() == "/upgrade" {
                                 assert_eq!(request.version(), hyper::Version::HTTP_11);
                                 let upgrade = hyper::upgrade::on(&mut request);
@@ -167,6 +193,11 @@ impl Fixture {
                             let size = content.len();
                             let ranged = request.headers().contains_key("range");
                             let hour = Duration::from_secs(3600);
+                            if let Some(reply) =
+                                slow_paths::reply(&mut request, ordinal, &content).await
+                            {
+                                return Ok(reply);
+                            }
                             if matches!(path, "/wrong-edge" | "/real-refusal") {
                                 let mut reply = Response::builder().status(400);
                                 if path == "/real-refusal" {
@@ -188,6 +219,33 @@ impl Fixture {
                                 ("/trickle" | "/unlucky" | "/slow.git/git-upload-pack", false) => {
                                     return Ok(entity(size)
                                         .body(throttled(content, hour))
+                                        .unwrap());
+                                }
+                                ("/moderate" | "/slow-backups", false) => {
+                                    return Ok(entity(size)
+                                        .body(paced(content, hour, 128 * 1024))
+                                        .unwrap());
+                                }
+                                ("/tail-stall", false) => {
+                                    let tail = content.split_at(size - 32768);
+                                    let frames = [
+                                        Bytes::copy_from_slice(tail.0),
+                                        Bytes::copy_from_slice(tail.1),
+                                    ];
+                                    let stream = futures_util::stream::unfold(
+                                        frames.into_iter(),
+                                        |mut frames| async move {
+                                            let data = frames.next()?;
+                                            if frames.len() == 0 {
+                                                tokio::time::sleep(Duration::from_secs(12)).await;
+                                            }
+                                            Some((Ok(hyper::body::Frame::data(data)), frames))
+                                        },
+                                    );
+                                    return Ok(entity(size)
+                                        .body(
+                                            http_body_util::StreamBody::new(stream).boxed_unsync(),
+                                        )
                                         .unwrap());
                                 }
                                 // Ignores Range, and speeds up after the rescue has begun.
@@ -213,8 +271,9 @@ impl Fixture {
                                         .unwrap());
                                 }
                                 // The first replacement connections are unlucky too.
-                                ("/unlucky", true)
-                                    if UNLUCKY.fetch_add(1, Ordering::SeqCst) < 2 =>
+                                ("/unlucky" | "/slow-backups", true)
+                                    if path == "/slow-backups"
+                                        || UNLUCKY.fetch_add(1, Ordering::SeqCst) < 2 =>
                                 {
                                     let range = request.headers()["range"].to_str().unwrap();
                                     let (a, b) =
@@ -231,7 +290,8 @@ impl Fixture {
                             }
                             if path == "/single-slow" && !request.headers().contains_key("range") {
                                 let stream = futures_util::stream::once(async move {
-                                    tokio::time::sleep(Duration::from_millis(200)).await;
+                                    // Outlast the 3 s split trial even on a loaded test host.
+                                    tokio::time::sleep(Duration::from_secs(4)).await;
                                     Ok::<_, std::convert::Infallible>(hyper::body::Frame::data(
                                         content,
                                     ))
@@ -252,6 +312,8 @@ impl Fixture {
                                 "/large"
                                     | "/repo.git/git-upload-pack"
                                     | "/bad-range"
+                                    | "/moderate"
+                                    | "/tail-stall"
                                     | "/slow-range"
                                     | "/pipeline"
                                     | "/single-slow"
@@ -347,11 +409,14 @@ impl Fixture {
         })
     }
     async fn client(&self) -> Result<hyper::client::conn::http2::SendRequest<Full<Bytes>>> {
+        self.client_for("raw.githubusercontent.com").await
+    }
+    async fn client_for(
+        &self,
+        host: &str,
+    ) -> Result<hyper::client::conn::http2::SendRequest<Full<Bytes>>> {
         let socket = TcpStream::connect(self.addr).await?;
-        let stream = self
-            .tls
-            .connect("raw.githubusercontent.com", socket)
-            .await?;
+        let stream = self.tls.connect(host, socket).await?;
         let (sender, conn) =
             hyper::client::conn::http2::handshake(TokioExecutor::new(), TokioIo::new(stream))
                 .await?;
@@ -359,8 +424,11 @@ impl Fixture {
         Ok(sender)
     }
     fn request(path: &str) -> Request<Full<Bytes>> {
+        Self::request_on("raw.githubusercontent.com", path)
+    }
+    fn request_on(host: &str, path: &str) -> Request<Full<Bytes>> {
         Request::builder()
-            .uri(format!("https://raw.githubusercontent.com{path}"))
+            .uri(format!("https://{host}{path}"))
             .body(Full::new(Bytes::new()))
             .unwrap()
     }
@@ -434,6 +502,51 @@ async fn healthy_download_or_slow_client_opens_nothing_extra() -> Result<()> {
     assert_eq!(rescue_count(&f, "triggered"), 0);
     assert_eq!(f.requests.load(Ordering::Relaxed), 1);
     assert_eq!(f.connections.load(Ordering::Relaxed), 1);
+    Ok(())
+}
+#[tokio::test]
+async fn boost_is_optional_and_only_helps_moderate_or_slow_downloads() -> Result<()> {
+    let f = rescue_fixture().await?;
+    assert!(!f.state.optimization().download_boost);
+    f.state.options.write().unwrap().download_boost = true;
+    let mut client = f.client_for(RELEASE).await?;
+    for (path, early) in [("/large", 0), ("/moderate", 1)] {
+        let reply = client
+            .send_request(Fixture::request_on(RELEASE, path))
+            .await?;
+        assert_eq!(reply.into_body().collect().await?.to_bytes(), f.data);
+        assert_eq!(rescue_count(&f, "early"), early);
+        assert_eq!(rescue_count(&f, "triggered"), early);
+    }
+    assert_eq!(rescue_count(&f, "completed"), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_original_stream_can_beat_valid_but_slower_ranges() -> Result<()> {
+    let f = rescue_fixture().await?;
+    f.state.options.write().unwrap().download_boost = true;
+    let mut client = f.client_for(RELEASE).await?;
+    let reply = client
+        .send_request(Fixture::request_on(RELEASE, "/slow-backups"))
+        .await?;
+    let bytes = timeout(Duration::from_secs(10), reply.into_body().collect()).await??;
+    assert_eq!(bytes.to_bytes(), f.data);
+    assert_eq!(rescue_count(&f, "triggered"), 1);
+    assert_eq!(rescue_count(&f, "completed"), 1);
+    assert!(rescue_count(&f, "flows") >= 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn stalled_last_32_kib_are_rescued_even_below_the_usual_gate() -> Result<()> {
+    let f = rescue_fixture().await?;
+    let mut client = f.client().await?;
+    let reply = client.send_request(Fixture::request("/tail-stall")).await?;
+    let bytes = timeout(Duration::from_secs(8), reply.into_body().collect()).await??;
+    assert_eq!(bytes.to_bytes(), f.data);
+    assert_eq!(rescue_count(&f, "stalled"), 1);
+    assert_eq!(rescue_count(&f, "completed"), 1);
     Ok(())
 }
 #[tokio::test]
@@ -603,18 +716,20 @@ async fn git_race_keeps_the_faster_connection_and_its_exact_bytes() -> Result<()
         Bytes::from_static(b"0032want 7fd1a60b01f91b314f59955a4e4d4e80d8edf11d\n00000009done\n");
     let start = Instant::now();
     // The usual choice trickles forever; the other address is fast.
-    let outcome = race::contest(
-        &f.state,
-        host,
-        vec![slow, Route::Direct(fast)],
-        &uri,
-        &hyper::HeaderMap::new(),
-        request.clone(),
-    )
-    .await;
-    let race::Outcome::Kept { response, lease } = outcome else {
-        panic!("the race should keep a reply");
-    };
+    let plan = race::Plan::Git(request.clone());
+    let lease = f.state.pool.flow(&f.state, host, &slow).await?;
+    let (response, lease, _) = plan
+        .contest(
+            &f.state,
+            host,
+            lease,
+            plan.request(&uri, &hyper::HeaderMap::new()),
+            None,
+            async { vec![Route::Direct(fast)] },
+        )
+        .await?
+        .into_http();
+    assert_eq!(response.headers()["x-github-turbo-race"], "backup");
     assert_eq!(lease.route(), &Route::Direct(fast));
     assert_eq!(response.into_body().collect().await?.to_bytes(), f.data);
     assert!(start.elapsed() < Duration::from_secs(10));
@@ -630,21 +745,28 @@ async fn git_race_falls_back_to_the_survivor_when_one_address_is_dead() -> Resul
     let dead = TcpListener::bind("127.0.0.1:0").await?.local_addr()?;
     let small = Bytes::from_static(b"0008NAK\n0000");
     let (fast, _, task) = fast_backend(&f, small.clone()).await?;
-    let uri: hyper::Uri = "/repo.git/git-upload-pack".parse()?;
-    let outcome = race::contest(
-        &f.state,
-        "github.com",
-        vec![Route::Direct(dead), Route::Direct(fast)],
-        &uri,
-        &hyper::HeaderMap::new(),
-        Bytes::from_static(b"0000"),
-    )
-    .await;
-    let race::Outcome::Kept { response, .. } = outcome else {
-        panic!("the live address should win");
-    };
+    let uri: hyper::Uri = "/slow.git/git-upload-pack".parse()?;
+    let slow = f.state.routes.lock().await["raw.githubusercontent.com"]
+        .route
+        .clone();
+    let plan = race::Plan::Git(Bytes::from_static(b"0000"));
+    let lease = f.state.pool.flow(&f.state, "github.com", &slow).await?;
+    let (response, _lease, _) = plan
+        .contest(
+            &f.state,
+            "github.com",
+            lease,
+            plan.request(&uri, &hyper::HeaderMap::new()),
+            None,
+            async { vec![Route::Direct(dead), Route::Direct(fast)] },
+        )
+        .await?
+        .into_http();
     // A reply shorter than the decision size wins as soon as it is complete.
-    assert_eq!(response.into_body().collect().await?.to_bytes(), small);
+    assert_eq!(response.headers()["x-github-turbo-race"], "backup");
+    let received = response.into_body().collect().await?.to_bytes();
+    assert_eq!(received.len(), small.len());
+    assert_eq!(received, small);
     task.abort();
     Ok(())
 }
@@ -652,15 +774,24 @@ async fn git_race_falls_back_to_the_survivor_when_one_address_is_dead() -> Resul
 async fn git_race_is_off_by_default_and_only_for_small_upload_pack_posts() -> Result<()> {
     let f = rescue_fixture().await?;
     let mut headers = hyper::HeaderMap::new();
-    assert!(race::wants_objects(&headers, b"0011command=fetch0001000dthin-pack0032want 7fd1a60b01f91b314f59955a4e4d4e80d8edf11d\n0009done\n0000"));
+    for body in [
+        b"want abc" as &[u8],
+        b"0003want ",
+        b"0004abcd",
+        b"000awant a",
+    ] {
+        assert!(!race::wants_objects(body));
+    }
+    assert!(race::wants_objects(b"0011command=fetch0001000dthin-pack0032want 7fd1a60b01f91b314f59955a4e4d4e80d8edf11d\n0009done\n0000"));
     assert!(!race::wants_objects(
-        &headers,
         b"0014command=ls-refs\n0001000bsymrefs0000"
     ));
-    headers.insert("content-encoding", "gzip".parse()?);
-    assert!(race::wants_objects(&headers, b"\x1f\x8b"));
-    headers.remove("content-encoding");
+    assert!(!race::wants_objects(b"\x1f\x8b"));
     headers.insert("content-length", "120".parse()?);
+    headers.insert(
+        "content-type",
+        "application/x-git-upload-pack-request".parse()?,
+    );
     let path = "/a/b.git/git-upload-pack";
     let post = hyper::Method::POST;
     assert!(!race::eligible(
@@ -671,6 +802,51 @@ async fn git_race_is_off_by_default_and_only_for_small_upload_pack_posts() -> Re
         &headers
     ));
     f.state.options.write().unwrap().git_race = true;
+    headers.insert("content-encoding", "gzip".parse()?);
+    assert!(race::eligible(
+        &f.state,
+        "github.com",
+        &post,
+        path,
+        &headers
+    ));
+    headers.append("content-encoding", "gzip".parse()?);
+    assert!(!race::eligible(
+        &f.state,
+        "github.com",
+        &post,
+        path,
+        &headers
+    ));
+    headers.remove("content-encoding");
+    for name in [
+        "authorization",
+        "cookie",
+        "content-encoding",
+        "x-http-method-override",
+    ] {
+        headers.insert(name, "private".parse()?);
+        assert!(!race::eligible(
+            &f.state,
+            "github.com",
+            &post,
+            path,
+            &headers
+        ));
+        headers.remove(name);
+    }
+    headers.insert("content-type", "text/plain".parse()?);
+    assert!(!race::eligible(
+        &f.state,
+        "github.com",
+        &post,
+        path,
+        &headers
+    ));
+    headers.insert(
+        "content-type",
+        "application/x-git-upload-pack-request".parse()?,
+    );
     assert!(race::eligible(
         &f.state,
         "github.com",
@@ -715,6 +891,137 @@ async fn git_race_is_off_by_default_and_only_for_small_upload_pack_posts() -> Re
         !race::eligible(&f.state, "github.com", &post, path, &headers),
         "chunked bodies are not buffered"
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn selected_gets_have_narrow_scope_and_do_not_cache_account_data() -> Result<()> {
+    let f = rescue_fixture().await?;
+    let mut h = hyper::HeaderMap::new();
+    let plan = |host, path: &str, headers: &hyper::HeaderMap| {
+        race::Plan::read(&f.state, host, &path.parse().unwrap(), headers)
+    };
+    let archive = "codeload.github.com";
+    let asset = "github.githubassets.com";
+    let repo = "github.com";
+    let zip = "/owner/repo/zip/refs/heads/main";
+    let tree = "/owner/repo/tree-commit-info/branch/subdir";
+    assert!(plan(archive, zip, &h).is_none());
+    assert!(plan(repo, tree, &h).is_none());
+    {
+        let mut options = f.state.options.write().unwrap();
+        options.archive_race = true;
+        options.repo_boost = true;
+    }
+    for path in [zip, "/owner/repo/legacy.tar.gz/tag", "/o/r/tar.gz/main"] {
+        assert!(matches!(plan(archive, path, &h), Some(race::Plan::Archive)));
+    }
+    assert!(plan(asset, "/assets/code-view-123.js", &h).is_none());
+    for path in [
+        tree,
+        "/o/r/latest-commit/main",
+        "/o/r/releases/expanded_assets/v1",
+    ] {
+        assert!(matches!(plan(repo, path, &h), Some(race::Plan::Metadata)));
+    }
+    for (host, path) in [
+        (repo, zip),
+        (repo, "/o/r/issues"),
+        (repo, "/o/r/release"),
+        (repo, "/o/r/latest-commit/"),
+        (repo, "/o/r/latest-commit/main?token=secret"),
+        (asset, "/assets/image.png"),
+        (archive, "/o/r/zip/main?sig=private"),
+        ("api.github.com", tree),
+        ("example.com", zip),
+    ] {
+        assert!(plan(host, path, &h).is_none());
+    }
+    for k in [
+        "authorization",
+        "range",
+        "if-range",
+        "if-none-match",
+        "if-modified-since",
+        "upgrade",
+    ] {
+        h.insert(k, "test".parse()?);
+        assert!(plan(archive, zip, &h).is_none());
+        assert!(plan(repo, tree, &h).is_none());
+        h.remove(k);
+    }
+    h.insert("cookie", "user=1".parse()?);
+    assert!(plan(asset, "/assets/chunk.js", &h).is_none());
+    assert!(plan(repo, tree, &h).is_some());
+    assert!(content_cache::key(&hyper::Method::GET, repo, &tree.parse()?, &h).is_none());
+    Ok(())
+}
+
+#[tokio::test]
+async fn fast_pack_and_real_refusal_do_not_launch_a_backup() -> Result<()> {
+    let f = rescue_fixture().await?;
+    let host = "github.com";
+    let primary = f.state.routes.lock().await["raw.githubusercontent.com"]
+        .route
+        .clone();
+    let plan = race::Plan::Git(Bytes::from_static(b"0000"));
+    for (path, expected) in [("/repo.git/git-upload-pack", 200), ("/real-refusal", 400)] {
+        let lease = f.state.pool.flow(&f.state, host, &primary).await?;
+        let (response, _lease, _) = plan
+            .contest(
+                &f.state,
+                host,
+                lease,
+                plan.request(&path.parse()?, &hyper::HeaderMap::new()),
+                None,
+                async {
+                    panic!("a fast response must not even look up a backup");
+                },
+            )
+            .await?
+            .into_http();
+        assert_eq!(response.status(), expected);
+        let bytes = response.into_body().collect().await?.to_bytes();
+        if expected == 200 {
+            assert_eq!(bytes, f.data);
+        }
+    }
+    assert_eq!(race_count(&f, "started"), 0);
+    assert_eq!(f.requests.load(Ordering::Relaxed), 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn archive_race_and_metadata_race_deliver_one_reply_without_a_mixed_prefix() -> Result<()> {
+    let f = rescue_fixture().await?;
+    let primary = f.state.routes.lock().await["raw.githubusercontent.com"]
+        .route
+        .clone();
+    for (plan, host) in [
+        (race::Plan::Archive, "codeload.github.com"),
+        (race::Plan::Metadata, "github.com"),
+    ] {
+        let only = Bytes::from(vec![0x47; 1024 * 1024 + 4000]);
+        let (fast, bodies, task) = fast_backend(&f, only.clone()).await?;
+        let lease = f.state.pool.flow(&f.state, host, &primary).await?;
+        let (response, _lease, _) = plan
+            .contest(
+                &f.state,
+                host,
+                lease,
+                plan.request(&"/trickle".parse()?, &hyper::HeaderMap::new()),
+                Some(Duration::from_secs(5)),
+                async { vec![Route::Direct(fast)] },
+            )
+            .await?
+            .into_http();
+        assert_eq!(response.headers()["x-github-turbo-race"], "backup");
+        assert_eq!(response.into_body().collect().await?.to_bytes(), only);
+        assert_eq!(bodies.lock().unwrap().as_slice(), [Bytes::new()]);
+        task.abort();
+    }
+    assert_eq!(f.state.archive_race.snapshot()["kept_other"], 1);
+    assert_eq!(f.state.repo_boost.snapshot()["kept_other"], 1);
     Ok(())
 }
 #[tokio::test]

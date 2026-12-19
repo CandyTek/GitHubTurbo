@@ -5,6 +5,7 @@ const URLS: [&str; 3] = [
     "https://raw.githubusercontent.com/521xueweihan/GitHub520/main/hosts",
     "https://raw.githubusercontent.com/maxiaof/github-hosts/master/hosts",
 ];
+#[cfg(not(target_os = "android"))]
 const LIMIT: usize = 256 * 1024;
 #[derive(Clone, Default, Deserialize, Serialize)]
 struct Feed {
@@ -16,6 +17,7 @@ pub struct Sources {
     feeds: std::sync::RwLock<Vec<Feed>>,
     errors: std::sync::Mutex<Vec<bool>>,
 }
+#[cfg(not(target_os = "android"))]
 fn parse(body: &[u8]) -> Result<HashMap<String, Vec<IpAddr>>> {
     if body.len() > LIMIT {
         return Err(err("hosts source too large"));
@@ -85,6 +87,7 @@ impl Sources {
             serde_json::json!({"url":url,"fetched":f.map(|f|f.fetched).unwrap_or(0),"hosts":f.map(|f|f.hosts.len()).unwrap_or(0),"usable":f.is_some_and(|f|(0..=86400).contains(&(now.saturating_sub(f.fetched)))),"refresh_failed":errors.get(i).copied().unwrap_or(false)})
         }).collect::<Vec<_>>())
     }
+    #[cfg(not(target_os = "android"))]
     pub fn restore(&self, dir: &std::path::Path) {
         let Ok(data) = std::fs::read(dir.join("host-sources.json")) else {
             return;
@@ -122,6 +125,7 @@ impl Sources {
             .collect();
         *self.feeds.write().unwrap() = feeds;
     }
+    #[cfg(not(target_os = "android"))]
     pub async fn refresh(
         &self,
         resolver: &resolver::Resolver,

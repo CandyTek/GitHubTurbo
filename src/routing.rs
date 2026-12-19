@@ -15,6 +15,9 @@ impl Traffic {
         ) || path.ends_with("/git-upload-pack")
             || path.ends_with("/git-receive-pack")
             || path.ends_with(".git/info/refs")
+            // Git accepts an HTTPS clone URL with or without the .git suffix.
+            // Reuse the discovery connection for upload-pack in either case.
+            || (host == "github.com" && repo_path(path) == Some("info/refs"))
             || path.contains("/archive/refs/")
         {
             Self::Bulk
@@ -28,6 +31,22 @@ impl Traffic {
             Self::Bulk => format!("bulk:{host}"),
         }
     }
+}
+/// Strip two ordinary GitHub path components. Never treat a query string or
+/// an escaped owner as part of the repository name.
+pub fn repo_path(path: &str) -> Option<&str> {
+    let mut pieces = path.strip_prefix('/')?.splitn(3, '/');
+    for _ in 0..2 {
+        let name = pieces.next()?;
+        if matches!(name, "" | "." | "..")
+            || !name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+        {
+            return None;
+        }
+    }
+    pieces.next()
 }
 /// Below this a download connection is not worth keeping. Speed on one network
 /// differs by 40x between connections to the same IP, so this judges the
@@ -141,12 +160,22 @@ pub fn spread<T: Clone>(items: &[T], limit: usize) -> Vec<T> {
         .map(|i| items[i * (items.len() - 1) / (limit - 1)].clone())
         .collect()
 }
+pub fn quota_spent(headers: &hyper::HeaderMap) -> bool {
+    headers
+        .get("x-ratelimit-remaining")
+        .is_some_and(|v| v == "0")
+}
+pub fn rate_limited(status: u16, headers: &hyper::HeaderMap) -> bool {
+    status == 429
+        || (status == 403 && (headers.contains_key("retry-after") || quota_spent(headers)))
+}
 /// Some GitHub addresses complete TLS with a valid certificate for these hosts but
 /// serve something else, and refuse the request with a bare 400 or 403. Every real
 /// answer from these hosts carries a request ID, even an error from their cache layer.
 pub fn wrong_edge(host: &str, status: u16, headers: &hyper::HeaderMap) -> bool {
     matches!(host, "github.com" | "api.github.com")
         && matches!(status, 400 | 403)
+        && !rate_limited(status, headers)
         && !headers.contains_key("x-github-request-id")
 }
 /// While IPv6 does not work (see `ipv6.rs`) those addresses can only fail, wasting
@@ -176,6 +205,14 @@ mod tests {
         assert!(!wrong_edge("github.com", 400, &real));
         assert!(!wrong_edge("github.com", 404, &bare));
         assert!(!wrong_edge("github.githubassets.com", 403, &bare));
+        assert!(rate_limited(429, &bare));
+        assert!(!rate_limited(403, &bare));
+        let mut limited = hyper::HeaderMap::new();
+        limited.insert("x-ratelimit-remaining", "0".parse().unwrap());
+        assert!(quota_spent(&limited));
+        assert!(!rate_limited(200, &limited));
+        assert!(rate_limited(403, &limited));
+        assert!(!wrong_edge("github.com", 403, &limited));
     }
     #[test]
     fn unusable_ipv6_is_always_dropped() {
@@ -188,6 +225,14 @@ mod tests {
     #[test]
     fn profiles_and_whole_transfer_learning() {
         assert_eq!(Traffic::classify("github.com", "/a/b"), Traffic::Latency);
+        assert_eq!(
+            Traffic::classify("github.com", "/a/b/info/refs"),
+            Traffic::Bulk
+        );
+        assert_eq!(
+            Traffic::classify("github.com", "/a/b/blob/main/info/refs"),
+            Traffic::Latency
+        );
         assert_eq!(
             Traffic::classify("github.com", "/a/b.git/git-upload-pack"),
             Traffic::Bulk

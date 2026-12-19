@@ -4,6 +4,32 @@
 
 双击本目录 `Start.cmd`，打开 `http://127.0.0.1:18190/`。平台只监听回环地址，测试记录留在本机。首次建立基线可运行 `python bench/bench.py freeze`；已有基线时拒绝覆盖，并在每次测试前核对其 SHA256。
 
+## 只测出现问题的请求
+
+建议先用本地回环测试。以下命令在项目根目录运行，使用已缓存的 Rust 依赖，在本机模拟慢流、不同响应和限流。完整克隆用例调用真正的 Git，只访问临时本地仓库。
+
+```powershell
+cargo test --offline --locked --target x86_64-pc-windows-msvc -- --ignored --test-threads=1 --nocapture
+python -m unittest discover -s bench -p "test_*.py"
+```
+
+如需验证公网，只选对应的一项。例子只取一个固定提交的 ZIP。
+
+```powershell
+python bench/bench.py run --feature archive_race --timeout 120
+```
+
+| 单项开关 | 不指定 `--cases` 时的目标 | 校验 |
+| --- | --- | --- |
+| `git_race` | `git-medium`，curl 的固定标签，浅克隆不检出 | HEAD、fsck，跳过额外 fetch |
+| `archive_race` | `source-zip`，相同提交的 codeload ZIP | 字节数和本地通过 TLS 取得的参考 SHA256，非发布者签名 |
+| `download_boost` | `release-full`，约 13 MiB 的 GitHub CLI 附件 | 字节数和发布的 SHA256，双方均保持常规救援开启 |
+| `repo_boost` | `repo-files`、`repo-commit`、`repo-release` | 检查提交字段或具体附件链接。仅测文件行可加 `--cases repo-files` |
+
+这四个单项默认只做一轮冷启动。Git、归档、Release 默认超时 120 秒，网页信息为 30 秒。双方使用同一候选程序，分别关闭和开启目标功能。每次配对至少执行两次所选操作，备用请求和 Range 还会带来流量。测试自动关闭后台 hosts 来源、预热、其他三项和 Release 官方 API 回退。以上默认目标均不查询 GitHub REST API。避免额外选择无关的 `--cases` 或热身轮次。显式指定的用例仍会执行。
+
+遇到 429、明确表示限流的 403 或引擎上报的域名限流，平台停止余下测试。单次测试容易受地址和网络波动影响，先看超时、完整性和额外请求，再比较总耗时。更多说明见[慢请求实测](../docs/slow-transfers.md)。
+
 ## 测试内容
 
 - 网页 HTML、API、固定内容的 Raw/CSS、Release 小文件、1 MiB Range、13 MiB 完整 Release，以及真实 Git 浅克隆、fetch 和 fsck。

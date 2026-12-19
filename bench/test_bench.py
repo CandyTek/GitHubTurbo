@@ -4,6 +4,7 @@ import pathlib
 import tempfile
 import threading
 import unittest
+from unittest import mock
 import urllib.error
 import urllib.request
 import bench
@@ -39,6 +40,71 @@ class Tests(unittest.TestCase):
                 with self.assertRaises(RuntimeError):bench.RunLease(path)
             finally:first.close()
             again=bench.RunLease(path);again.close()
+
+    def test_focus_presets_are_one_cold_pair_without_unrelated_requests(self):
+        for feature,cases in bench.FOCUS.items():
+            config=bench.options({'feature':feature,'candidate':'new.exe'})
+            self.assertEqual((config['cases'],config['rounds'],config['phases']),(cases,1,'cold'))
+            self.assertEqual(config['timeout'],30 if feature=='repo_boost' else 120)
+            self.assertNotIn('api',cases)
+            self.assertEqual(config['baseline'],config['candidate'])
+            a,b=config['baseline_options'],config['candidate_options']
+            self.assertEqual([k for k in a if a[k]!=b[k]],[feature])
+            for key in ['prewarm','host_sources','release_api_fallback']:
+                self.assertFalse(b[key])
+            if feature=='download_boost':
+                self.assertTrue(b['flow_rescue'])
+                self.assertFalse(b['segmented_downloads'])
+        custom=bench.options(dict(feature='repo_boost',cases=['repo-files'],rounds=2))
+        self.assertEqual((custom['cases'],custom['rounds']),(['repo-files'],2))
+
+    def test_stop_on_rate_limit_only(self):
+        for result in [{'code':429},{'code':'403','headers':{'retry-after':'45'}},
+                       {'code':200,'final_host':'api.github.com','headers':{'x-ratelimit-remaining':'0'}},
+                       {'code':403,'headers':{'x-ratelimit-remaining':'0'}},
+                       {'code':200,'app_after':{'health':{'edges':[{'throttled':True}]}}},
+                       {'error':'The requested URL returned error: 429'}]:
+            self.assertTrue(bench.rate_limited(result))
+        for result in [{'code':403},{'code':200,'headers':{'x-ratelimit-remaining':'0'}},{}]:
+            self.assertFalse(bench.rate_limited(result))
+
+    def test_throttled_backup_in_warmup_stops_before_timed_request(self):
+        with tempfile.TemporaryDirectory() as folder:
+            work=pathlib.Path(folder)
+            with mock.patch.multiple(bench,WORK=work,RUNS=work), \
+                    mock.patch.object(bench,'Sidecar') as sidecar, \
+                    mock.patch.object(bench,'command',return_value={'stdout':'local'}), \
+                    mock.patch.object(bench,'Monitor') as monitor:
+                monitor.return_value.peaks={}
+                app=sidecar.return_value
+                app.initial={'version':'local'}
+                app.status.side_effect=[{}, {'health':{'edges':[{'throttled':True}]}}]
+                config=bench.options(dict(feature='repo_boost',candidate=__file__,routes=['candidate'],phases='warm'))
+                runner=bench.Runner(config)
+                runner.http=mock.Mock(return_value=dict(success=True,code=200,seconds=0.2,bytes=42,bps=210))
+                runner.run()
+                runner.http.assert_called_once()
+                self.assertEqual(runner.report['state'],'failed')
+                self.assertIn('限流',runner.report['error'])
+                self.assertTrue(runner.report['rows'][0]['is_primer'])
+                self.assertEqual(runner.report['summary'][0]['successes'],0)
+
+    def test_placeholder_html_or_error_json_is_never_a_success(self):
+        with tempfile.TemporaryDirectory() as folder:
+            file=pathlib.Path(folder)/'body'
+            def errors(kind,body):
+                file.write_text(body,encoding='utf-8')
+                return bench.validate({'status':200,'validator':kind},file,200,{})[0]
+            oid='a'*40
+            commit=dict(oid=oid,url='/cli/cli/commit/'+oid,shortMessageHtmlLink='message')
+            for kind,body in [
+                    ('tree_commits',json.dumps({'entries':{'README.md':commit}})),
+                    ('latest_commit',json.dumps(commit)),
+                    ('release_assets','/cli/cli/releases/download/v2.103.3/gh_2.103.3_checksums.txt gh_2.103.3_linux_arm64.tar.gz')]:
+                self.assertFalse(errors(kind,body))
+                for invalid in ['<html>loading...</html>','{"message":"failed"}','[]','']:
+                    self.assertTrue(errors(kind,invalid))
+            self.assertTrue(errors('latest_commit',json.dumps(dict(commit,url='/other/repo'))))
 
     def test_cancellation_is_visible_to_a_separate_cli(self):
         with tempfile.TemporaryDirectory() as folder:

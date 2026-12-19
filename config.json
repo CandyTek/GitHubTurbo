@@ -30,7 +30,11 @@
     "host_sources": true,
     "adaptive_routing": true,
     "flow_rescue": true,
+    "release_api_fallback": true,
     "prewarm": true,
-    "git_race": false
+    "git_race": false,
+    "archive_race": false,
+    "repo_boost": false,
+    "download_boost": false
   }
 }

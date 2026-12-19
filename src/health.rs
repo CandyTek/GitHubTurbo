@@ -6,7 +6,7 @@ use std::collections::VecDeque;
 pub enum Failure {
     Network,
     Rejected,
-    Throttled,
+    Throttled(u64),
     Server,
 }
 #[derive(Clone)]
@@ -23,6 +23,27 @@ pub struct Health {
     events: std::sync::Mutex<VecDeque<serde_json::Value>>,
 }
 impl Health {
+    pub fn throttle(&self, host: &str, route: &Route, headers: &hyper::HeaderMap) {
+        let number = |key: &str| {
+            headers
+                .get(key)
+                .and_then(|v| v.to_str().ok()?.parse::<u64>().ok())
+                .unwrap_or(0)
+        };
+        let now = time::OffsetDateTime::now_utc().unix_timestamp().max(0) as u64;
+        let wait = number("retry-after").max(number("x-ratelimit-reset").saturating_sub(now));
+        self.fail(host, route, Failure::Throttled(wait));
+    }
+    /// A rate limit is not evidence that another IP will be faster. Pause
+    /// speculative requests for the entire origin, including on sibling routes.
+    pub fn throttled(&self, host: &str) -> bool {
+        let now = Instant::now();
+        self.edges
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|((name, _), edge)| host == name && edge.sticky && edge.until > now)
+    }
     pub fn bad(&self, host: &str, route: &Route) -> bool {
         self.edges
             .lock()
@@ -76,11 +97,12 @@ impl Health {
                 false,
             ),
             Failure::Rejected => (3600, false),
-            Failure::Throttled => (300, true),
+            Failure::Throttled(wait) => (wait.clamp(300, 86400), true),
             Failure::Server => (20, false),
         };
-        if !edge.sticky || edge.until <= now || sticky {
-            edge.until = now + Duration::from_secs(secs);
+        let until = now + Duration::from_secs(secs);
+        if !edge.sticky || edge.until <= now || (sticky && until > edge.until) {
+            edge.until = until;
             edge.sticky = sticky;
         }
         drop(edges);
@@ -104,13 +126,23 @@ impl Health {
     pub fn snapshot(&self) -> serde_json::Value {
         let edges = self.edges.lock().unwrap();
         let now = Instant::now();
-        serde_json::json!({"edges":edges.iter().map(|((host,route),e)|serde_json::json!({"host":host,"route":route,"successes":e.good,"failures":e.failures,"ewma_ms":e.ewma as u64,"cooldown_seconds":e.until.saturating_duration_since(now).as_secs()})).collect::<Vec<_>>(),"events":*self.events.lock().unwrap()})
+        let items: Vec<_> = edges
+            .iter()
+            .map(|((host, route), e)| {
+                serde_json::json!({
+                    "host":host, "route":route, "successes":e.good, "failures":e.failures,
+                    "ewma_ms":e.ewma as u64, "throttled": e.sticky && e.until > now,
+                    "cooldown_seconds":e.until.saturating_duration_since(now).as_secs()
+                })
+            })
+            .collect();
+        serde_json::json!({"edges":items,"events":*self.events.lock().unwrap()})
     }
     pub fn forget(&self, host: &str) {
         self.edges
             .lock()
             .unwrap()
-            .retain(|(name, _), _| name != host);
+            .retain(|(name, _), edge| name != host || (edge.sticky && edge.until > Instant::now()));
     }
     pub fn clear(&self) {
         self.edges.lock().unwrap().clear();
@@ -123,13 +155,26 @@ mod tests {
     fn failures_are_scoped_and_throttle_is_sticky() {
         let h = Health::default();
         let r = Route::Direct("1.1.1.1:443".parse().unwrap());
-        h.fail("github.com", &r, Failure::Throttled);
+        let mut headers = hyper::HeaderMap::new();
+        headers.insert("retry-after", "900".parse().unwrap());
+        h.throttle("github.com", &r, &headers);
+        h.throttle("github.com", &r, &hyper::HeaderMap::new());
+        h.forget("github.com");
+        assert!(
+            h.snapshot()["edges"][0]["cooldown_seconds"]
+                .as_u64()
+                .unwrap()
+                > 890
+        );
         h.success("github.com", &r, 1.);
+        assert!(h.throttled("github.com"));
+        assert!(!h.throttled("api.github.com"));
         assert!(h.bad("github.com", &r));
         assert!(!h.bad("api.github.com", &r));
         h.fail("github.com", &r, Failure::Network);
         assert!(h.bad("github.com", &r));
         h.clear();
+        assert!(!h.throttled("github.com"));
         assert!(!h.bad("github.com", &r));
     }
 }

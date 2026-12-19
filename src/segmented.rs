@@ -49,7 +49,7 @@ impl Body for PrefixBody {
         hint
     }
 }
-fn restore(body: &mut HttpBody, prefix: VecDeque<Result<Frame<Bytes>>>, bytes: u64) {
+pub(crate) fn restore(body: &mut HttpBody, prefix: VecDeque<Result<Frame<Bytes>>>, bytes: u64) {
     if prefix.is_empty() {
         return;
     }
@@ -119,22 +119,103 @@ pub fn interval(value: &str) -> Option<(u64, u64, u64)> {
     let value = value.strip_prefix("bytes ")?;
     let (span, total) = value.split_once('/')?;
     let (start, end) = span.split_once('-')?;
+    if [start, end, total]
+        .iter()
+        .any(|v| !v.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return None;
+    }
     let (start, end, total) = (start.parse().ok()?, end.parse().ok()?, total.parse().ok()?);
     if start > end || end >= total {
         return None;
     }
     Some((start, end, total))
 }
-pub fn eligible(host: &str, headers: &HeaderMap, original: &HeaderMap) -> Option<(u64, String)> {
-    if original.contains_key("range")
-        || original.contains_key("if-none-match")
-        || original.contains_key("if-modified-since")
+/// Both the original response and every Range must have one strong opaque tag
+/// for the same, unencoded representation. A list of tags is not a validator.
+pub fn validator(headers: &HeaderMap) -> Option<&str> {
+    if headers
+        .get_all("content-encoding")
+        .iter()
+        .any(|v| v != "identity")
     {
         return None;
     }
-    if headers
-        .get("content-encoding")
-        .is_some_and(|value| value != "identity")
+    let mut tags = headers.get_all("etag").iter();
+    let tag = tags.next()?.to_str().ok()?;
+    let opaque = tag.strip_prefix('"')?.strip_suffix('"')?;
+    (tags.next().is_none()
+        && opaque
+            .bytes()
+            .all(|b| b == b'!' || (0x23..=0x7e).contains(&b)))
+    .then_some(tag)
+}
+
+pub fn matches_range(headers: &HeaderMap, etag: &str, span: (u64, u64, u64)) -> bool {
+    let (start, end, _) = span;
+    let mut ranges = headers.get_all("content-range").iter();
+    let actual = ranges
+        .next()
+        .and_then(|v| v.to_str().ok())
+        .and_then(interval);
+    actual == Some(span)
+        && ranges.next().is_none()
+        && validator(headers) == Some(etag)
+        && headers
+            .get_all("content-length")
+            .iter()
+            .all(|h| h.to_str().ok().and_then(|s| s.parse::<u64>().ok()) == Some(end - start + 1))
+}
+pub fn release_host(host: &str) -> bool {
+    matches!(
+        host,
+        "release-assets.githubusercontent.com" | "objects.githubusercontent.com"
+    )
+}
+fn conditional(original: &HeaderMap) -> bool {
+    original.contains_key("if-none-match")
+        || original.contains_key("if-modified-since")
+        || original.contains_key("if-match")
+        || original.contains_key("if-unmodified-since")
+}
+
+/// A single open-ended resume can use the same scheduler as a whole file.
+/// Never fan out a download manager's bounded pieces or multi-range reads.
+pub fn resumed(headers: &HeaderMap, original: &HeaderMap) -> Option<(u64, u64, String)> {
+    if conditional(original) || original.get_all("range").iter().count() != 1 {
+        return None;
+    }
+    let offset = original
+        .get("range")?
+        .to_str()
+        .ok()?
+        .strip_prefix("bytes=")?
+        .strip_suffix('-')?;
+    if !offset.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let offset = offset.parse::<u64>().ok()?;
+    let (start, end, total) = interval(headers.get("content-range")?.to_str().ok()?)?;
+    let tag = validator(headers)?;
+    if offset != start
+        || end + 1 != total
+        || total - start < 4 * 1024 * 1024
+        || !headers.contains_key("content-length")
+        || !matches_range(headers, tag, (start, end, total))
+        || original
+            .get_all("if-range")
+            .iter()
+            .any(|value| value != tag)
+    {
+        return None;
+    }
+    Some((start, total, tag.to_owned()))
+}
+pub fn eligible(host: &str, headers: &HeaderMap, original: &HeaderMap) -> Option<(u64, String)> {
+    if original.contains_key("range")
+        || original.contains_key("if-range")
+        || headers.contains_key("content-range")
+        || conditional(original)
     {
         return None;
     }
@@ -151,16 +232,10 @@ pub fn eligible(host: &str, headers: &HeaderMap, original: &HeaderMap) -> Option
         .get("content-type")
         .and_then(|value| value.to_str().ok())
         .is_some_and(|s| s.starts_with("image/") || s.starts_with("video/"));
-    if host != "release-assets.githubusercontent.com"
-        && host != "objects.githubusercontent.com"
-        && !media
-    {
+    if !release_host(host) && !media {
         return None;
     }
-    let etag = headers.get("etag")?.to_str().ok()?;
-    if etag.starts_with("W/") || !etag.starts_with('"') || !etag.ends_with('"') {
-        return None;
-    }
+    let etag = validator(headers)?;
     Some((total, etag.to_owned()))
 }
 async fn piece(
@@ -171,9 +246,12 @@ async fn piece(
     etag: &str,
     span: (u64, u64, u64),
 ) -> Result<Bytes> {
-    let (start, end, total) = span;
+    let (start, end, _) = span;
     let mut last = String::new();
     for _ in 0..2 {
+        if state.health.throttled(host) {
+            return Err(err("range requests paused for rate limit"));
+        }
         let mut req = Request::new(
             Full::new(Bytes::new())
                 .map_err(|never| match never {})
@@ -209,17 +287,7 @@ async fn piece(
                 return Err(err("split trial requires direct transport"));
             }
             if response.status() != StatusCode::PARTIAL_CONTENT
-                || response
-                    .headers()
-                    .get("content-range")
-                    .and_then(|h| h.to_str().ok())
-                    .and_then(interval)
-                    != Some((start, end, total))
-                || response.headers().get("etag").and_then(|h| h.to_str().ok()) != Some(etag)
-                || response
-                    .headers()
-                    .get("content-encoding")
-                    .is_some_and(|v| v != "identity")
+                || !matches_range(response.headers(), etag, span)
             {
                 return Err(err("range response or entity validator mismatch"));
             }
@@ -451,5 +519,71 @@ mod tests {
             &HeaderMap::new()
         )
         .is_none());
+    }
+    #[test]
+    fn resume_requires_a_single_matching_suffix_and_entity() {
+        let mut req = HeaderMap::new();
+        let mut reply = HeaderMap::new();
+        reply.insert(
+            "content-range",
+            "bytes 123-4194426/4194427".parse().unwrap(),
+        );
+        reply.insert("content-length", "4194304".parse().unwrap());
+        reply.insert("etag", "\"v1\"".parse().unwrap());
+        for bad in [
+            "bytes=123-124",
+            "bytes=0-",
+            "bytes=-123",
+            "bytes=+123-",
+            "bytes=123-,125-",
+        ] {
+            req.insert("range", bad.parse().unwrap());
+            assert!(resumed(&reply, &req).is_none(), "{bad}");
+        }
+        req.insert("range", "bytes=123-".parse().unwrap());
+        assert_eq!(resumed(&reply, &req), Some((123, 4194427, "\"v1\"".into())));
+        req.insert("if-range", "\"v2\"".parse().unwrap());
+        assert!(resumed(&reply, &req).is_none());
+        req.insert("if-range", "\"v1\"".parse().unwrap());
+        assert!(resumed(&reply, &req).is_some());
+        for (key, value) in [
+            ("content-length", "4194303"),
+            ("content-range", "bytes 123-4194426/4194428"),
+            ("content-range", "bytes 123-200/201"),
+            ("content-encoding", "gzip"),
+            ("etag", "W/\"v1\""),
+        ] {
+            let mut bad = reply.clone();
+            bad.insert(key, value.parse().unwrap());
+            assert!(resumed(&bad, &req).is_none(), "{key}");
+        }
+        req.append("range", "bytes=123-".parse().unwrap());
+        assert!(resumed(&reply, &req).is_none());
+    }
+    #[test]
+    fn range_replies_require_a_single_validator_and_exact_representation() {
+        let mut h = HeaderMap::new();
+        h.insert("content-range", "bytes 0-4095/8192".parse().unwrap());
+        h.insert("content-length", "4096".parse().unwrap());
+        h.insert("etag", "\"same\"".parse().unwrap());
+        let matches = |h: &HeaderMap| matches_range(h, "\"same\"", (0, 4095, 8192));
+        assert!(matches(&h));
+        for (key, value) in [
+            ("content-length", "4095"),
+            ("content-encoding", "br"),
+            ("content-range", "bytes 0-4095/8193"),
+            ("etag", "\"changed\""),
+        ] {
+            let mut bad = h.clone();
+            bad.insert(key, value.parse().unwrap());
+            assert!(!matches(&bad));
+        }
+        for invalid in ["W/\"weak\"", "\"one\", \"two\"", "\"", "bare"] {
+            let mut bad = h.clone();
+            bad.insert("etag", invalid.parse().unwrap());
+            assert!(validator(&bad).is_none());
+        }
+        h.append("etag", "\"same\"".parse().unwrap());
+        assert!(!matches(&h));
     }
 }

@@ -1,6 +1,12 @@
-# GitHubTurbo 0.6.0
+# GitHubTurbo 0.7.0-beta.2
 
-A beta-version local accelerator for GitHub on Windows and Linux. It runs independently by default, utilizing local DNS, IP optimization, HTTPS reverse proxying, and SNI-compatible strategies to improve access to GitHub web pages, raw files, static assets, releases, source code archives, and Git HTTPS operations. An optional HTTP proxy can be configured (default: `upstream: null`).
+A local GitHub accelerator for Windows, Linux and Android, currently in beta. The desktop app runs independently by default, using local DNS, IP optimization, HTTPS reverse proxying, and SNI-compatible strategies to improve access to GitHub web pages, raw files, static assets, releases, source code archives, and Git HTTPS operations. An optional HTTP proxy can be configured (default: `upstream: null`).
+
+## Android 10 and later
+
+The separate Android APK supports ARM64, ARMv7 and x86-64. Paste a public repository URL or Release asset link on the download tab. Downloads work without root, VPN or a certificate. For GitHub clients, choose the per-app VPN (应用 VPN), select the apps, approve Android’s VPN prompt and reopen the clients. Check the forwarded byte count on the home screen. Each client still verifies GitHub’s certificate. Termux can also use the local HTTP proxy.
+
+See the [Android guide](docs/android.md) for setup, traffic costs, optional HTTPS inspection and signed builds. The system integration steps below cover desktop platforms.
 
 ## Usage for General Users
 
@@ -16,7 +22,22 @@ Local status dashboard: <http://127.0.0.1:18080/>.
 
 Please keep the entire directory intact while the service is enabled—especially the `state/session.json` file. This file contains recovery records and your local private key; it should never be shared, synced, or distributed to others. It is not included in the release package.
 
-![github_turbo.webp](docs/github_turbo.webp)
+## Choosing a slow-transfer option in 0.7.0
+
+Use the four switches at the top of the [local dashboard](http://127.0.0.1:18080/). They default to off and apply to new requests. An existing `git_race` choice is preserved. These options require direct, certificate-verified HTTPS through system integration. SSH, the standalone Git tunnel and requests routed through an upstream proxy are excluded.
+
+| Symptom | Switch | Trigger and trade-off |
+| --- | --- | --- |
+| Git clone, fetch or pull is slow while receiving objects | `git_race` | Anonymous object fetches reuse the ordinary connection. If progress is still slow after 850 ms, start a second connection. GitHub may generate additional packs. |
+| Release file transfers run well below available bandwidth | `download_boost` | With `flow_rescue` on and `segmented_downloads` off, use up to four extra connections below 4 MiB/s after about 600 ms of upstream wait with at least 1 MiB remaining. Ranges and overlapping bytes cost traffic. |
+| Source ZIP or tar.gz downloads crawl | `archive_race` | For standard codeload archives, give the primary 900 ms before comparing a second response. Regenerated archives can differ. |
+| Commit messages or Release assets remain placeholders | `repo_boost` | Give the three read endpoints priority on established HTTP/2 channels. After 650 ms try one more read, preferably on an idle channel. Ordinary pages, scripts and API endpoints are excluded. |
+
+Git and archive decisions compare the first 1 MiB. Metadata uses 256 KiB. A shorter completed success can win immediately. For Git and archives, a steady 512 KiB by the initial deadline avoids a duplicate. A sustained lead can also end the comparison early. After the first successful response headers the comparison lasts up to five seconds for Git and archives or three seconds for metadata. This can delay initial progress. When a bulk primary uses HTTP/2, its first backup tries HTTP/1.1. Shared bottlenecks, slow server computation and client-side rendering can limit the benefit.
+
+Git and archives use at most two live attempts and at most two extra attempts in total. If an anonymous stream stalls, becomes very slow or breaks before delivering more than 8 MiB, a remaining attempt can start over. The replacement has up to 60 seconds to match the representation headers, reproduce every byte already sent and pull ahead. A broken original with no matching replacement still requires a restart.
+
+The dashboard counts extra requests, early wins, verified takeovers and unique bytes contributed by ranges. Disable options that rarely help. These switches make no REST API calls. The separate `release_api_fallback` setting retains the existing default of allowing up to two official API lookups after a public download entry point returns a server or wrong-edge error. Turn it off to conserve quota. [Details and validation notes in Chinese](docs/slow-transfers.md).
 
 ## Linux
 
@@ -53,15 +74,15 @@ Port 443 on 127.0.0.1 must be free. If a web server already owns port 80 or a lo
 | Local HTTPS | Generates a unique, machine-specific Certificate Authority (CA). Establishes two distinct TLS segments: one from the client to the local machine, and another from the local machine to the actual GitHub server. The upstream connection always validates the certificate chain against the original hostname. |
 | HTTP Forwarding | Utilizes HTTP/2 for both front-end and back-end communication, reusing previously validated TLS probe connections and sharing upstream connections for the same domain across different client sessions. Falls back to HTTP/1.1 when HTTP/2 is unsupported. Supports streaming requests/responses, `Range` requests, cookies, authentication headers, and independent HTTP/1.1 WebSocket upgrades. Enforces consistency between the `Host` header and the TLS target. |
 | Connection and Cache Limits | Supports a maximum of 96 shared upstream connections across 64 connection pools. A web pool holds up to 6 connections and a download/Git pool up to 4. Web requests are spread: a connection takes 4 at once, further ones open more connections side by side (waiting at most 2 seconds for them), and only when all 6 are open do requests share them beyond that. One idle connection is kept ready while a host is in use. This matters when speed is limited per connection: a page asking for a hundred scripts over a single connection gets that one connection's speed for all of them. Web connections are reclaimed after 300 seconds of inactivity and download connections after 90. The public static cache is capped at 16 MiB (up to 128 entries, with a maximum of 2 MiB per entry); requests containing cookies, authentication tokens, or signature parameters—as well as account-specific web pages—are not cached. |
-| Failure Fallback | If a `GET` or `HEAD` request returns a 5xx error, the system makes a limited number of attempts using alternative IP addresses or TLS configurations; requests containing a body or using the POST method are not automatically replayed. |
-| Release | For standard downloads, if a 5xx error occurs, the system can anonymously attempt to use the official Release API. Experimental 4-way parallel Range-based downloading can be enabled manually; by default, it uses a standard single-stream connection, verifying strong ETags, Content-Range headers, and content length for each segment. Public third-party mirrors are not used. |
+| Failure Fallback | Bodyless GET and HEAD requests can try another verified route after a server or wrong-edge error. Only explicitly enabled Git racing may duplicate an eligible read-only POST. |
+| Release | Downloads start with the original request. Slow-connection rescue is on by default. Early parallelism and proactive segmentation are off. Ranges require a matching strong validator, byte interval and length. Anonymous public entry points can fall back to the official API. |
 | Git | Standard HTTPS clone/pull/push operations are routed through a local reverse proxy. For OpenSSH, a dedicated `ProxyCommand` is configured for `github.com` and `ssh.github.com`, routing connections to the official SSH 443 endpoint. |
 | Optional Upstream | Once a local HTTP CONNECT proxy is configured, it participates in the routing selection process alongside direct connections. If an upstream proxy fails, it does not affect direct connection attempts that are not explicitly assigned to use a proxy. |
 | Recovery | Includes session persistence, native process monitoring, and login/recovery tasks. If no concurrent changes are detected in the `hosts` file, the program restores its previous state byte-for-byte; if changes are detected, it removes its own markers while preserving any external edits. |
 
 Plain-text HTTP GitHub URLs are redirected to HTTPS. Local DNS resolves GitHub domain names to IPv4 loopback addresses, while the actual upstream connection can still utilize IPv6, but only once IPv6 is shown to work. The check sends nothing locally: the route must use a native global address, so Teredo, 6to4, unique-local and link-local addresses do not count. If that passes, one TCP handshake (at most 1.5 s, repeated every 30 minutes) must reach a public IPv6 resolver; until it does, only IPv4 is used. Three IPv6 connection failures in a row switch IPv6 off for 10 minutes. While it is off, no AAAA query is made and no IPv6 address is tried, including cached ones. The dashboard footer and `/status` (`ipv6`) show the current state. An HTTP/2 toggle controls upstream negotiation, and the front-end supports both HTTP/2 and HTTP/1.1.
 
-## What's New in 0.6.0
+## Earlier changes in 0.6.0
 
 - **Slow-connection rescue** (`flow_rescue`, on): a large download that stalls continues from where it stopped over new connections. See "Slow-Connection Rescue and Caching" below.
 - **Connection warm-up** (`prewarm`, on): connections to the busiest GitHub hosts are opened at start and kept ready while in use.
@@ -92,7 +113,9 @@ A full backup and its corresponding SHA256 hash are saved in `state/hosts-backup
 
 ## Slow-Connection Rescue and Caching
 
-On the test network, download speed turned out to be decided per connection rather than per IP. New `flow_rescue` toggle, enabled by default: an eligible download (at least 4 MiB, strong ETag, uncompressed, no client `Range`) starts as the normal single GET and adds no requests while healthy. If upstream falls under 512 KiB/s, or the connection fails, it continues from the current offset over four new connections, replacing slow ones. Output stays in order, and each Range reply must match the original ETag and the exact span. Git pack downloads cannot use this.
+`flow_rescue` is enabled by default. For whole-file GETs of at least 4 MiB with a strong ETag, known length and no content compression, rescue starts below 512 KiB/s after about a second of upstream wait with at least 1 MiB left, or after a connection error. A two-second pause can also rescue a small tail. Time waiting on the downstream client does not count.
+
+Up to four range connections can help a download. Workers first help spans that stall or fall well behind others on the same transfer. Uniformly slow but steadily advancing connections are kept. The original stream stays active until new ones actually pull ahead. The reordering window holds at most 8 MiB. Each 206 reply must match the strong ETag, absolute interval and total length. Ignored ranges and changed entities stop new pieces. With `download_boost`, a single `Range: bytes=N-` can also qualify when a matching 206 has at least 4 MiB left. Bounded and multiple ranges pass through.
 
 DNS-over-HTTPS timeouts are shorter (800 ms to connect, 1.5 s per query), failing providers are skipped for 60 seconds, and answers are kept longer and refreshed in the background. Details, measurements and limitations are in `docs/flow-rescue.md`.
 
@@ -102,7 +125,7 @@ New `prewarm` toggle, enabled by default: when the engine starts it connects to 
 
 ## Git Clone Racing (Experimental)
 
-New `git_race` toggle, disabled by default. A Git fetch that asks for objects is sent over two new connections to two different GitHub addresses, and whichever first delivers 1 MiB (or its whole reply) is kept; the other is closed. git always receives one complete reply. GitHub runs each fetch twice and up to 1 MiB is downloaded twice. In ten paired medium clones the results were mixed, and small clones became about 0.35 s slower, so it stays off. Details are in `docs/git-race.md`.
+`git_race` can reuse the discovery channel with or without a `.git` suffix. It only duplicates anonymous `git-upload-pack` POSTs with an object `want`. Plain and gzip requests require a known length within 1 MiB and a decoded size within the same limit. Authorization, cookies, query parameters, unsupported encodings, push, SSH and ordinary ref listings are excluded. Git receives a single response. A difference in the pack or its progress messages rules out a takeover. The [0.6.0 experiment](docs/git-race.md) describes the previous parallel design.
 
 ## One Git Command Without Setup
 
@@ -125,7 +148,7 @@ Edit the `config.json` file located next to the executable and restart the appli
 
 The global `mode` can be set to `auto`, `direct`, or `proxy` (note that `proxy` requires an upstream configuration). The `host_modes` parameter allows for precise overrides by hostname—for instance: `{"raw.githubusercontent.com":"proxy"}`. By default, no domains are forced through a proxy. `ip_overrides` allows for the provision of temporary candidate public IP addresses for specific domains; please do not retain outdated CDN addresses indefinitely. By default, the system prioritizes real-time DoH (DNS-over-HTTPS) lookups, while utilizing a built-in list and three external `hosts` sources as fallback options (which are activated only when necessary). During upstream TLS connections, the original hostname is always verified.
 
-Within the `optimization` section, the following features are enabled by default: `http2`, `public_cache`, `seed_routes`, `probe_reuse`, `range_memo`, `adaptive_split`, `host_sources`, `adaptive_routing`, `flow_rescue`, and `prewarm`. The features `segmented_downloads`, `range_pipeline` and `git_race` are experimental and disabled by default. Sub-options for segmentation only take effect once segmentation is manually enabled. Settings can be modified and saved in real-time via the dashboard; requests already in progress will continue to completion. Clearing the routing configuration will also purge the cache and trigger a re-routing process.
+The `optimization` defaults enable `http2`, `public_cache`, `seed_routes`, `probe_reuse`, `range_memo`, `adaptive_split`, `host_sources`, `adaptive_routing`, `flow_rescue`, `release_api_fallback` and `prewarm`. The switches `segmented_downloads`, `range_pipeline`, `git_race`, `archive_race`, `repo_boost` and `download_boost` default to off. The dashboard saves changes to the active configuration. Switching a slow-transfer option preserves existing connections and routes and lets transfers in progress finish.
 
 If you only require an explicit proxy, you can set `transparent.enabled: false` in a separate configuration file and run `github-turbo.exe serve <path-to-config>`. In this mode, the software does not modify system settings, terminate client-side TLS, or rewrite the client's SNI (Server Name Indication).
 
@@ -140,7 +163,7 @@ The download script supports resume-on-interrupt (via `curl`) and optional four-
 .\scripts\download.ps1 -Url 'actual-release-https-url' -Output '.\package.zip' -Aria2 'C:\Tools\aria2\aria2c.exe'
 ```
 
-Built-in segmentation is designed for files—such as Release assets, objects, images, or videos—that are at least 4 MiB in size, possess a strong ETag, and are not compressed. It supports a maximum of two concurrent segments, with each segment set to 256 KiB. The original download link is preserved. The system compares the first 1 MiB of data retrieved via a single-stream download against that from a four-way segmented download. If the single-stream download finishes first, or if the segmented download fails verification or does not complete within three seconds, the system reverts to the original single-stream download. To avoid redundant probes, negative results for a specific network path and object version are cached for ten minutes. If an error occurs after the main content transfer has begun, the process is interrupted, and the downloader may attempt to resume from the point of failure. If a `Range` header is specified by the client, the request is forwarded as-is. Note that an ETag consistency check is not a substitute for a publisher-provided SHA256 hash.
+The separate `segmented_downloads` experiment handles up to two downloads at once in 256 KiB pieces. It compares the first 1 MiB over the original and four ranges. It keeps the original if faster, if validation fails or if the trial exceeds three seconds. It disables rescue and early parallelism and passes client Range requests through. Verify the publisher's checksum separately.
 
 Git transfers maintain the semantics of the original repository. For scenarios requiring only the latest state, users may employ `git clone --depth=1`; for large repositories, options such as `--filter=blob:none --sparse` can be used as needed. These options are not enabled by default.
 
@@ -167,7 +190,7 @@ This is the initial version integrated with the Windows system. It has not yet u
 
 Custom domains for GitHub Pages are not automatically intercepted, and the tool does not proxy traffic for websites unrelated to GitHub. If ports 80, 443, or 53 are already in use by other local services, the tool will fail to initialize and will automatically revert any changes made. SSH connections utilize `ProxyCommand` and do not occupy the local SSH service port.
 
-"Optimized" IP/TLS endpoints do not guarantee optimal throughput at all times; furthermore, the fallback mechanism cannot recover from every possible network path failure. Only downloads eligible for `flow_rescue` can move between connections mid-transfer; for anything else, including Git, resuming an interrupted download must be handled by the client itself. There is currently no disk caching for release files, and no background download queue. Fallback via official APIs is limited to public releases accessible without authentication and is subject to API rate limits.
+"Optimized" IP/TLS endpoints do not guarantee optimal throughput at all times; furthermore, the fallback mechanism cannot recover from every possible network path failure. Eligible large files can use range recovery. Anonymous Git and archive requests can use a verified takeover for the first 8 MiB. Other interrupted transfers need client-side recovery. There is currently no disk caching for release files, and no background download queue. Fallback via official APIs is limited to public releases accessible without authentication and is subject to API rate limits.
 
 If all direct-connection optimization attempts fail, the software—being purely local—cannot create new remote egress points; in such cases, an optional upstream proxy can be configured. The web-based dashboard displays the current operational status, but this does not guarantee that all target endpoints are verified as reachable.
 
