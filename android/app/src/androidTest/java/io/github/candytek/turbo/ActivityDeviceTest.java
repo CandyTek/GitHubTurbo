@@ -101,6 +101,27 @@ public final class ActivityDeviceTest {
         }
     }
 
+    @Test public void vpnMessagesDistinguishDnsRelayAndMeasuredSpeed() throws Exception {
+        org.json.JSONObject stats = new org.json.JSONObject();
+        assertTrue(MainActivity.vpnProgress(stats).contains("等待流量"));
+        stats.put("vpn_dns", 1);
+        assertTrue(MainActivity.vpnProgress(stats).contains("等待应用"));
+        stats.put("vpn_opened", 1);
+        assertTrue(MainActivity.vpnProgress(stats).contains("等待服务器"));
+        stats.put("vpn_failed", 1);
+        assertTrue(MainActivity.vpnProgress(stats).contains("连接失败"));
+        stats.put("vpn_received", 1024);
+        assertTrue(MainActivity.vpnProgress(stats).contains("已转发"));
+        stats.put("vpn_slow", 1);
+        assertTrue(MainActivity.vpnProgress(stats).contains("后续新连接"));
+        stats.put("vpn_switched", 1);
+        assertTrue(MainActivity.vpnProgress(stats).contains("已尝试"));
+        stats.put("vpn_retired", 1);
+        assertTrue(MainActivity.vpnProgress(stats).contains("停止优选 1 次"));
+        stats.put("vpn_retained", 2);
+        assertTrue(MainActivity.vpnProgress(stats).contains("达标留用 2 次"));
+    }
+
     private static void awaitProxy(boolean target) {
         long deadline = SystemClock.elapsedRealtime() + 6000;
         while (TurboService.state.connected() != target && SystemClock.elapsedRealtime() < deadline) {

@@ -227,7 +227,8 @@ public final class TurboService extends VpnService {
                 && state.apps()) {
             try {
                 for (String name : new String[]{"vpn_dns", "vpn_received", "vpn_sent", "vpn_failed", "vpn_opened",
-                        "vpn_extra", "vpn_won", "vpn_connect_ms", "vpn_slow", "vpn_switched"}) {
+                        "vpn_extra", "vpn_won", "vpn_connect_ms", "vpn_slow", "vpn_switched",
+                        "vpn_retained", "vpn_retired"}) {
                     core.put(name, state.core.optLong(name));
                 }
             } catch (org.json.JSONException ignored) {}

@@ -171,6 +171,8 @@ impl Engine {
             "vpn_verified": self.verify_first,
             "vpn_slow":vpn.map_or(0,|t|value(&t.strategy.history.detected)),
             "vpn_switched":vpn.map_or(0,|t|value(&t.strategy.history.switched)),
+            "vpn_retained":vpn.map_or(0,|t|value(&t.strategy.history.retained)),
+            "vpn_retired":vpn.map_or(0,|t|value(&t.strategy.history.retired)),
             "vpn_active":opened.saturating_sub(vpn_count(|c| &c.completed)),
             "vpn_failed":vpn_count(|c| &c.failures),
             "vpn_received":vpn_count(|c| &c.downloaded),

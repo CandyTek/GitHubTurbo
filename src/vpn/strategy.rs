@@ -30,30 +30,34 @@ impl Strategy {
         } else {
             None
         };
-        let stream = if let Some(address) = prepared {
-            let route = Route::Direct(address);
+        let mut used = None;
+        let stream = if let Some(choice) = prepared {
+            let route = Route::Direct(choice.address);
             let other = async { state.dial(host, &route).await.map(|s| (s, true)) };
             let fallback = async {
                 Box::pin(self.normal(&state, host))
                     .await
                     .map(|s| (s, false))
             };
-            let (socket, switched) = self.choose(other, fallback).await?;
-            if switched && epoch == self.history.epoch() {
+            let result = self.choose(other, fallback).await;
+            if matches!(result, Ok((_, true))) && epoch == self.history.epoch() {
                 self.history.switched.fetch_add(1, Ordering::Relaxed);
-                state.cache_route_for(host, Traffic::Bulk, route).await;
+                used = Some(choice);
+            } else {
+                self.history.feedback(host, choice, false);
             }
-            socket
+            result?.0
         } else {
             self.normal(&state, host).await?
         };
         self.last_ms
             .store(start.elapsed().as_millis() as u64, Ordering::Relaxed);
         let watch = if monitor {
-            stream
-                .peer_addr()
-                .ok()
-                .map(|address| self.history.watch(host, address, epoch))
+            stream.peer_addr().ok().map(|address| {
+                let mut watch = self.history.watch(host, address, epoch);
+                watch.choice = used;
+                watch
+            })
         } else {
             None
         };

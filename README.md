@@ -1,4 +1,4 @@
-# GitHubTurbo 0.7.0-beta.3
+# GitHubTurbo 0.7.0-beta.4
 
 A local GitHub accelerator for Windows, Linux and Android, currently in beta. The desktop app runs independently by default, using local DNS, IP optimization, HTTPS reverse proxying, and SNI-compatible strategies to improve access to GitHub web pages, raw files, static assets, releases, source code archives, and Git HTTPS operations. An optional HTTP proxy can be configured (default: `upstream: null`).
 

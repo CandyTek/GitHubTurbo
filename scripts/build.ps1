@@ -32,6 +32,9 @@ try {
     Copy-Item -LiteralPath (Join-Path $root 'third-party') -Destination (Join-Path $root 'dist') -Recurse -Force
     New-Item -ItemType Directory -Force -Path (Join-Path $root 'dist\docs') | Out-Null
     Copy-Item -Path (Join-Path $root 'docs\*.md') -Destination (Join-Path $root 'dist\docs')
+    foreach ($image in @('android-vpn-home.png', 'android-vpn-stats.png')) {
+        Copy-Item -LiteralPath (Join-Path $root ('docs\' + $image)) -Destination (Join-Path $root 'dist\docs')
+    }
     New-Item -ItemType Directory -Force -Path (Join-Path $root 'dist\scripts') | Out-Null
     Copy-Item -LiteralPath (Join-Path $root 'scripts\download.ps1') -Destination (Join-Path $root 'dist\scripts\download.ps1')
     Copy-Item -LiteralPath (Join-Path $root 'scripts\hosts.ps1') -Destination (Join-Path $root 'dist\scripts\hosts.ps1')

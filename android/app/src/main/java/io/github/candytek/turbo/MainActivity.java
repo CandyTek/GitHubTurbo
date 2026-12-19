@@ -368,16 +368,23 @@ public final class MainActivity extends Activity {
     private void vpnNote(TurboService.State state) {
         JSONObject core = state.core;
         Ui.update(appAction, state.apps() ? "打开应用" : "选择应用");
-        String note;
-        if (!state.apps()) note = "选好应用后，点上方开关授权本机 VPN。仅转发 GitHub 加密连接，无需安装证书。";
-        else if (core.optLong("vpn_received") > 0) {
-            note = "已转发 " + core.optLong("vpn_opened") + " 次连接 · 已发送 " + Format.bytes(core.optLong("vpn_sent"))
+        Ui.update(modeNote, state.apps() ? vpnProgress(core)
+                : "选好应用后，点上方开关授权本机 VPN。仅转发 GitHub 加密连接，无需安装证书。");
+    }
+
+    static String vpnProgress(JSONObject core) {
+        if (core.optLong("vpn_received") > 0) {
+            long kept = core.optLong("vpn_retained"), stopped = core.optLong("vpn_retired");
+            if (kept + stopped > 0) return "本次加速中，达标留用 " + kept + " 次，停止优选 " + stopped + " 次。详情见设置。";
+            if (core.optLong("vpn_switched") > 0) return "已尝试其他地址。设置中可查看传输速度是否达标。";
+            if (core.optLong("vpn_slow") > 0) return "检测到慢速，后续新连接才可能换址。公开文件可试「下载」。";
+            return "已转发 " + core.optLong("vpn_opened") + " 次连接 · 已发送 " + Format.bytes(core.optLong("vpn_sent"))
                     + "。设置里可查看命中与失败次数。";
-        } else if (core.optLong("vpn_failed") > 0) note = "已接入，但连接失败。请检查网络，或点击下方说明排查。";
-        else if (core.optLong("vpn_opened") > 0) note = "已连到 GitHub，等待服务器返回数据。";
-        else if (core.optLong("vpn_dns") > 0) note = "已命中 GitHub 域名，等待应用建立新连接。";
-        else note = "等待流量。点「打开应用」后刷新 GitHub 仓库页面。";
-        Ui.update(modeNote, note);
+        }
+        if (core.optLong("vpn_failed") > 0) return "已接入，但连接失败。请检查网络，或点击下方说明排查。";
+        if (core.optLong("vpn_opened") > 0) return "已连到 GitHub，等待服务器返回数据。";
+        if (core.optLong("vpn_dns") > 0) return "已命中 GitHub 域名，等待应用建立新连接。";
+        return "等待流量。点「打开应用」后刷新 GitHub 仓库页面。";
     }
 
     private void explainVpn() {

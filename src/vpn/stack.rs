@@ -187,6 +187,11 @@ impl Stack {
                 match flow.transfer(cx, socket, &self.counters) {
                     Ok(changed) => progress |= changed,
                     Err(_) => {
+                        if let Peer::Relay { connected, .. } = &flow.peer {
+                            if let Some(watch) = &connected.watch {
+                                watch.failed();
+                            }
+                        }
                         self.counters.failures.fetch_add(1, Ordering::Relaxed);
                         socket.abort();
                         progress = true;

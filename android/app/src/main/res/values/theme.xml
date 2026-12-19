@@ -18,6 +18,6 @@
     <string name="file_progress">%1$s　·　%2$s\n平均 %3$s/s</string>
     <string name="recent_file">%1$s　·　%2$.1f 秒　·　查看 SHA-256</string>
     <string name="app_count">已选 %1$d 个 · 仅转发这些应用访问 GitHub 的加密连接。</string>
-    <string name="vpn_statistics">DNS 命中 %1$d　　转发连接 %2$d\n接收 %3$s　　发送 %4$s\n备用选路 %5$d　　备用胜出 %6$d\n最近建连 %7$s　　异常 %8$d\n慢速记录 %9$d　　另选地址 %10$d</string>
+    <string name="vpn_statistics">DNS 命中 %1$d　　转发连接 %2$d\n接收 %3$s　　发送 %4$s\n备用选路 %5$d　　备用胜出 %6$d\n最近建连 %7$s　　异常 %8$d\n慢速记录 %9$d　　另选地址 %10$d\n达标留用 %11$d　　停止优选 %12$d</string>
     <string name="statistics">已选路线 %1$d　　DNS 命中 %2$d\n代理接入 %3$d　　连接失败 %4$d\n分段请求 %5$d　　分段贡献 %6$s\n备用请求 %7$d　　备用胜出 %8$d\n复用握手 %9$d　　增补连接 %10$d</string>
 </resources>

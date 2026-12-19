@@ -263,6 +263,9 @@ public final class CoreDeviceTest {
                 assertEquals(4, stats.getLong("vpn_dns"));
                 assertEquals(0, stats.getLong("vpn_opened"));
                 assertEquals(0, stats.getLong("vpn_received"));
+                for (String field : new String[]{"vpn_slow", "vpn_switched", "vpn_retained", "vpn_retired"}) {
+                    assertEquals(field, 0, stats.getLong(field));
+                }
                 assertEquals(0, stats.getLong("routes"));
                 assertFalse(unexpected.get());
             } finally {
